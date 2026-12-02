@@ -35,7 +35,7 @@ void spi_fill(uint8_t b, int n) { while (n-- > 0) spi_xfer(b); }
    - A block written is checked by CMD13 (status) and read back and compared; a failure is retried, then the
      writes stop (sd_wp) until the next init.
    - Writes only if the card checks CRCs: CMD59 accepted and a command with a wrong CRC7 refused (sd_init);
-     else the volume is write protected.
+     else the volume is write protected. SDSC cards (byte addressing, never in the model): read only too.
    - Timeouts by the microsecond counter: the data token 100 ms, the busy of a write 500 ms (SD spec 250 ms). */
 
 #define SD_CS spi_cs(0xF & ~(1 << SPI_CS_SD2))
@@ -188,7 +188,7 @@ int sd_init(void) {
     SD_RELEASE();
     crc_on = r != 0xFF && (r & 0x08);
   }
-  wp = !crc_on;
+  wp = !crc_on || !hc;            // SDSC (byte addresses, <= 2 GB): never modelled, read only
 
   spi_div(2);                     // 12.5 MHz
   spi_cs(0xF);

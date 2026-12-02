@@ -28,6 +28,13 @@ EDITS = {
          "\t\tif (ui.patternEditorShown)\n\t\t{ // karabas: kg_pat.c\n\t\t\tkg_pat_begin();\n"
          "\t\t\twritePattern(editor.row, editor.editPattern);\n\t\t\tkg_pat_end();\n\t\t}\n"),
     ],
+    # WAV export: the float mixer of ft2-clone in software (no FPU, the board mixes in RTL): a song would take tens
+    # of minutes with the screen frozen; refused with a message
+    "ft2_wav_renderer.c": [
+        ("void pbWavRender(void)\n{\n",
+         "void pbWavRender(void)\n{\n"
+         "\tokBox(0, \"System message\", \"WAV export is not available on this board.\", NULL); return; // karabas\n"),
+    ],
     # the "threads" of ft2-clone (load / save) run in the main loop here: okBoxThreadSafe would wait for the main
     # loop to show its box forever (a save error hung the board); show it at once
     "ft2_sysreqs.c": [

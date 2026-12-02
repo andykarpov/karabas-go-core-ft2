@@ -17,7 +17,7 @@ ft2-clone (8bitbubsy) on a VexRiscv SoC, the sound by an RTL voice engine. Docs,
   48 kHz sample clock and `updateVoices` -> voice engine registers (`kg_vmix.h`); `kg_vmodel.c` = host C model of
   the voice engine (WAV + SDRAM read statistics); `kg_scen.c` = the bench scenario (frame hook);
   `compat/kg_port.h` is included in front of every ft2-clone file. Files: `syscalls.c` -> the FAT of the SD2 card
-  (`kg_fs.c` + `fatfs/` + `kg_diskio.c` + `kg_sd.c`, SPI of xdemax, read only in Ф1), else the file table of the sims.
+  (`kg_fs.c` + `fatfs/` + `kg_diskio.c` + `kg_sd.c`, SPI of xdemax; writes since Ф2: CRC both ways + read back, `src/sim/test_sdwrite.sh` / `test_sdcut.sh`), else the file table of the sims.
   `make host | ref | rv32` (nice, -j 3) -> `build/{host,ref,rv32}`; `ref` = the original float mixer (reference WAV).
   Full newlib for rv32 (`NANO=0` default: nano memset is byte-wise, it took 69 % of the playback time).
 - `src/sim/`: `iss` (RV32IM, cache + time model of core-doom / core-maximite, idle = vsync waits not counted as

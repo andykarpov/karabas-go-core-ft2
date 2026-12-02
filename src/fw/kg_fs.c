@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "ff.h"
 #include "kg_fs.h"
+#include "kg_sd.h"
 
 static FATFS fatfs;
 static int mounted;                       /* 1 mounted, -1 failed, 0 not tried */
@@ -33,9 +34,29 @@ static int err(FRESULT r)
     }
 }
 
+/* Ф2: a write the card did not take (kg_sd.c stops the writes then) leaves FatFs with sectors changed in memory
+   only (its window, a directory entry of the file being saved): every later operation would try to write them
+   first and fail, and the listing would show what is not on the card. So at the first sign the state is thrown
+   away and the volume mounted again from the card, read only; the open files and the listing become invalid
+   (their calls fail cleanly). */
+static int ro_mounted;
+static void wp_check(void)
+{
+    if (mounted > 0 && sd_wp() && !ro_mounted) {
+        ro_mounted = 1;
+        forget();
+        dir_dotdot = 0;
+        static char cwd[FF_MAX_LFN * 3 + 2];
+        if (f_getcwd(cwd, sizeof cwd) != FR_OK) cwd[0] = 0;
+        mounted = f_mount(&fatfs, "", 1) == FR_OK ? 1 : -1;   /* the current directory: the root again */
+        if (mounted > 0 && cwd[0]) f_chdir(cwd);
+    }
+}
+
 int kg_fs_on(void)
 {
     if (!mounted) mounted = f_mount(&fatfs, "", 1) == FR_OK ? 1 : -1;
+    wp_check();
     return mounted > 0;
 }
 
@@ -60,6 +81,7 @@ static FIL *fh(int h) { return h >= 0 && h < KG_FS_NF && fil_used[h] ? &fil[h] :
 
 int kg_fs_close(int h)
 {
+    wp_check();
     FIL *f = fh(h);
     if (!f) return -EBADF;
     fil_used[h] = 0;
@@ -68,6 +90,7 @@ int kg_fs_close(int h)
 
 int kg_fs_read(int h, void *buf, int len)
 {
+    wp_check();
     FIL *f = fh(h); UINT n = 0;
     if (!f) return -EBADF;
     FRESULT r = f_read(f, buf, (UINT)len, &n);
@@ -76,6 +99,7 @@ int kg_fs_read(int h, void *buf, int len)
 
 int kg_fs_write(int h, const void *buf, int len)
 {
+    wp_check();
     FIL *f = fh(h); UINT n = 0;
     if (!f) return -EBADF;
     FRESULT r = f_write(f, buf, (UINT)len, &n);
@@ -84,6 +108,7 @@ int kg_fs_write(int h, const void *buf, int len)
 
 int32_t kg_fs_lseek(int h, int32_t off, int whence)
 {
+    wp_check();
     FIL *f = fh(h);
     if (!f) return -EBADF;
     int64_t p = whence == 0 ? off : whence == 1 ? (int64_t)f_tell(f) + off : (int64_t)f_size(f) + off;

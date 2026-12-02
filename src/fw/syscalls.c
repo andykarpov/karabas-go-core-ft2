@@ -204,7 +204,8 @@ int sigaction(int s, const struct sigaction *a, struct sigaction *o) { (void)s; 
 
 /* iconv: ft2-clone (as on Linux) keeps file names in UTF-8 and shows / types them in CP850: the two directions
    it asks for, by the tables of FatFs (ffunicode.c); the card's names come from FatFs in UTF-8 (FF_LFN_UNICODE 2).
-   UTF-8 -> CP850 drops what CP850 has not (//IGNORE). Ф2: before, identity + CP850 names in FatFs showed é as
+   UTF-8 -> CP850 gives '?' for what CP850 has not, as glibc //TRANSLIT does for ft2-clone on Linux (Cyrillic
+   names: dropped they showed as ".xm", or were hidden as dot files). Ф2: before, identity + CP850 names in FatFs showed é as
    a blank in Disk Op and Rename wrote the blank back. */
 #include <iconv.h>
 uint16_t ff_oem2uni(uint16_t oem, uint16_t cp);           /* fatfs/ffunicode.c (ff.h: its DIR clashes) */
@@ -236,9 +237,9 @@ size_t iconv(iconv_t cd, char **in, size_t *inleft, char **out, size_t *outleft)
             if (u >= 0xF0 && left >= 4) { u = (u & 7) << 18 | (s[1] & 0x3Fu) << 12 | (s[2] & 0x3Fu) << 6 | (s[3] & 0x3Fu); ni = 4; }
             else if (u >= 0xE0 && left >= 3) { u = (u & 15) << 12 | (s[1] & 0x3Fu) << 6 | (s[2] & 0x3Fu); ni = 3; }
             else if (u >= 0xC0 && left >= 2) { u = (u & 31) << 6 | (s[1] & 0x3Fu); ni = 2; }
-            else if (u >= 0x80) u = 0;                   /* a stray byte: dropped */
-            if (u && u < 0x80) o[no++] = (unsigned char)u;
-            else if (u) { unsigned c = ff_uni2oem(u, 850); if (c) o[no++] = (unsigned char)c; }
+            else if (u >= 0x80) u = '?';                 /* a stray byte */
+            if (u < 0x80) o[no++] = (unsigned char)u;
+            else { unsigned c = ff_uni2oem(u, 850); o[no++] = c ? (unsigned char)c : '?'; }
         }
         if (no > *outleft) { errno = E2BIG; break; }
         memcpy(*out, o, no); *out += no; *outleft -= no;
