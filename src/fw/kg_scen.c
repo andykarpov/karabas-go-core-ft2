@@ -166,6 +166,7 @@ void kg_frame_hook(void)
         else kgsdl_mouse(mx, my, SDL_BUTTON_LMASK);
     }
 
+    if (!kg_bench()) { kg_board_input(); return; }
     if (!scen)
     {
         scen = fopen(kg_scen_path, "r");

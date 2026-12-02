@@ -1,3 +1,6 @@
 [submodule "upstream/ft2-clone"]
 	path = upstream/ft2-clone
 	url = https://github.com/8bitbubsy/ft2-clone.git
+[submodule "modules"]
+	path = modules
+	url = https://github.com/andykarpov/karabas-go-modules

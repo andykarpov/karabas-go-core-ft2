@@ -35,8 +35,13 @@ typedef struct { char name[56]; uint32_t addr, size; } ftab_t;
 #define NFD 8
 static struct { const ftab_t *f; uint32_t pos; } fds[NFD];
 
+/* the sims (ISS, tb_rtl) put "KGFT" after the 64 entries of the table; on the board the SDRAM there is what
+   it was: no files, the input of the board (kg_board.c) */
+int kg_bench(void) { return !memcmp((const char *)(FTAB + 64), "KGFT", 4); }
+
 static const ftab_t *lookup(const char *path)
 {
+    if (!kg_bench()) return 0;
     const char *b = strrchr(path, '/');
     b = b ? b + 1 : path;
     for (int i = 0; i < 64 && FTAB[i].name[0]; i++)
@@ -128,7 +133,7 @@ struct kg_dir { int i; struct dirent e; };
 DIR *opendir(const char *path) { (void)path; static struct kg_dir d; d.i = 0; return &d; }
 struct dirent *readdir(DIR *d)
 {
-    if (d->i >= 64 || !FTAB[d->i].name[0]) return 0;
+    if (!kg_bench() || d->i >= 64 || !FTAB[d->i].name[0]) return 0;
     strcpy(d->e.d_name, FTAB[d->i].name); d->e.d_type = DT_REG; d->i++;
     return &d->e;
 }

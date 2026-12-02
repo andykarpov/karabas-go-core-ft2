@@ -26,6 +26,8 @@ void kg_vsync(void) { frames++; now_us = (uint64_t)frames * 1000000u / 60u; if (
 uint32_t *kg_fb_alloc(size_t bytes) { return calloc(1, bytes); }
 void kg_present(const uint32_t *fb) { fb_last = fb; }
 size_t kg_heap_used(void) { return 0; }
+int kg_bench(void) { return 1; }
+void kg_board_input(void) {}
 void kg_mark(uint32_t id) { printf("mark %u at frame %u (%.3f s)\n", id, frames, now_us / 1e6); }
 
 void kg_shot(const char *name)

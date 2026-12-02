@@ -47,6 +47,12 @@ EDITS = {
         ("static void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix)",
          "void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix) // karabas: not static"),
     ],
+    # the board has a hardware cursor (ft2_video): the default config uses ft2-clone's "Hardware mouse" path
+    "ft2_config.c": [
+        ("\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n",
+         "\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n"
+         "\tconfig.specialFlags2 |= HARDWARE_MOUSE; // karabas: the cursor overlay of the video\n"),
+    ],
     # sync queues of 256 ticks (4096 took 2.7 MB; our audio latency is one tick)
     "ft2_audio.h": [
         ("#define SYNC_QUEUE_LEN 4095", "#define SYNC_QUEUE_LEN 255 // karabas: was 4095"),

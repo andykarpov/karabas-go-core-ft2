@@ -1,0 +1,29 @@
+{
+    "id": "ft2",
+    "name": "FastTracker II",
+    "build": "26120201",
+    "visible": true,
+    "type": "osd",
+    "order": 31,
+    "eeprom_bank": 255,
+    "roms": [
+        {
+            "filename": "roms/ft2.bin",
+            "address": 0
+        }
+    ],
+    "boards": {
+        "minig": {
+            "link": 2,
+            "build": "26120201",
+            "bitstream": "karabas_minig.bin"
+        }
+    },
+    "osd": [
+        {
+            "type": "T",
+            "name": "Reset",
+            "index": 0
+        }
+    ]
+}
