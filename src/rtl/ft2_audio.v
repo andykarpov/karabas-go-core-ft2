@@ -8,6 +8,7 @@
  adc_gain / 2 (the SAM2695 is quiet: x2 by default), saturated to 16 bits for the PCM5102, HDMI and the
  peaks. The sound of the core (the voice engine, Ф3; 0 until then) is added: its pair is
  taken with the toggle of pcm_t (synchronised here; the pair is stable for a whole sample around it).
+ adc_gain 0: the ADC is clocked (its BCK / LRCK run) but not heard (the tops of ft2: a hum from it, 2026-12-02).
 */
 module ft2_audio (
 	input wire clk_a,                     // 25 MHz

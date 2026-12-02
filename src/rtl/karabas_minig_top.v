@@ -14,7 +14,8 @@
  link v2 over it, HDMI. Syncs negative.
  Console: port 0 of kg_mcu2 (the USB serial) <-> ft2_soc (the output of the firmware); the keyboard: the USB
  boot report of kg_mcu2 (KBD); the mouse: MS_* (with the wheel).
- The base set of the board: the ADC (PCM1808: the line in and the SAM2695) -> PCM5102 and HDMI (48 kHz),
+ The base set of the board: the ADC (PCM1808: the line in and the SAM2695) clocked and read but not mixed (a hum,
+ user 2026-12-02); the voice engine -> PCM5102 and HDMI (48 kHz),
  the peaks of the mix to the mcu (AUX), MIDI_TX idle (1: ft2-clone has no MIDI out), FT_CLK_OUT 8.33 MHz.
  FastTracker II has no tape: TAPE_OUT 0, no tape monitor.
 
@@ -356,7 +357,7 @@ ft2_audio audio (
 	.adc_bck(ADC_BCK),
 	.adc_lrck(ADC_LRCK),
 	.adc_dout(ADC_DOUT),
-	.adc_gain(3'd4),
+	.adc_gain(3'd0),     // the ADC is not mixed (user 2026-12-02: a hum from it / the FT812); it is clocked and read
 	.pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_t(pcm_t),
 	.snd_l(snd_l),
 	.snd_r(snd_r)

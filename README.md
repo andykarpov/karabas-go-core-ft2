@@ -31,7 +31,7 @@ The FastTracker II manual applies; ft2-clone's help (the Help button) is inside.
 
 ## Sound
 
-The voice engine plays at 48 kHz to HDMI and to the DAC of the board (Mini: the analog output). On Mini and Mini G the line in of the board is mixed in. The interpolation setting of ft2-clone changes only the scopes: the engine always uses linear interpolation.
+The voice engine plays at 48 kHz to HDMI and to the DAC of the board (Mini: the analog output). The line in of the board (the ADC) is not mixed in: it added a hum. The interpolation setting of ft2-clone changes only the scopes: the engine always uses linear interpolation.
 
 After Play the song starts one or two ticks (up to ~40 ms) later than in ft2-clone on a PC. The CPU computes each tick one tick ahead.
 
