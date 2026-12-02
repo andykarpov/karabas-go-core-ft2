@@ -37,9 +37,22 @@ typedef struct {
     uint32_t ramp;               /* samples of the ramp (0 = jump to the target) */
     int32_t  fdgain_l, fdgain_r; /* VF_FORK: the change per sample of the fade-out copy (16.16, its gain goes to 0) */
     uint32_t framp;              /* VF_FORK: its samples (ft2-clone quickVolRampSamples) */
+#if defined(KG_RV32) || defined(KG_VMODEL_ISS)
+    uint32_t pad[14];            /* a block = 32 words: the RTL addresses it as voice x 32 + word */
+#endif
 } kg_vreg_t;
 
-/* The control registers (Ф3, docs/PLAN.md "Ф3 — ход работ"): offsets in the window, after the voice blocks.
+/* The widths of the RTL (the model masks the same at the boundary, so model = RTL by construction). The domain the
+   driver keeps (the RTL bench draws its random traces in it): gains <= 65536; dgain = ((target - gain0) << 16) /
+   ramp truncated, fdgain = -(gain << 16) / framp (the ramp never passes its target); end = loop_start + loop_len
+   with a loop; 16-bit samples at an even address. delta_hi < 2^16 (ft2-clone: a 16.16 delta of int32 at 44 kHz
+   -> < 2^15 at 48 kHz; Amiga period 1 gives that). */
+#define KG_VW_GAIN  0x1FFFFu     /* gain_l / r, gain0_l / r: 17 bits */
+#define KG_VW_RAMP  0xFFFFu      /* ramp, framp: 16 bits (a tick is <= 3750 samples) */
+#define KG_VW_DHI   0xFFFFu      /* delta_hi: 16 bits */
+
+/* The window: 32 blocks of 128 bytes (0x0000..0x0FFF), then the controls (0x1000..). The control registers (Ф3,
+   docs/PLAN.md "Ф3 — ход работ"):
    The tick: the engine counts the samples of a tick itself. COMMIT (W: the samples of the tick whose registers
    were just written) marks the blocks pending; at the next boundary the engine applies them (the voices of the
    channels first go to their targets, as ft2-clone resetRampVolumes), starts a tick of that many samples and
@@ -49,12 +62,13 @@ typedef struct {
    STOP (W: the channel): immediate stop of the voice and of its fade-out copy (ft2-clone stopVoice: stop, song
    load, sample free / edit; the sample memory may be freed right after the write); the CPU clears the flags of
    that block itself. CTRL bit 0: run (0: no samples, no ticks, the output 0: SDL pause). */
-#define KG_VSTOP_OFS   0xF00u
-#define KG_VCOMMIT_OFS 0xF04u
-#define KG_VCTRL_OFS   0xF08u
-#define KG_VLATE_OFS   0xF0Cu    /* R: samples played at a boundary without a commit (after the first tick of a run) */
-#define KG_VSMP_OFS    0xF10u    /* R: samples made since the start */
-#define KG_VSTAT_OFS   0xF14u    /* R: bit 0 the interrupt, bit 1 a commit pending, bit 2 run */
+#define KG_VSTOP_OFS   0x1000u
+#define KG_VCOMMIT_OFS 0x1004u
+#define KG_VCTRL_OFS   0x1008u
+#define KG_VLATE_OFS   0x100Cu   /* R: samples played at a boundary without a commit (after the first tick of a run) */
+#define KG_VSMP_OFS    0x1010u   /* R: samples made since the start */
+#define KG_VSTAT_OFS   0x1014u   /* R: bit 0 the interrupt, bit 1 a commit pending, bit 2 run */
+#define KG_VWIN        0x2000u   /* the window: 0x80001000..0x80002FFF */
 
 /* the registers */
 #ifdef KG_RV32

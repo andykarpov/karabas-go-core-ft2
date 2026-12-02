@@ -14,17 +14,18 @@
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
 //            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
-//            [--wav out.wav] [--vtrace trace.bin] [--vmem sdram.bin]
+//            [--wav out.wav] [--vtrace trace.bin] [--vmem sdram.bin [--vmem-mark N]]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
 //   0x50 W frame wait (frame statistics; idle to the next frame of the board video, 16.8 ms: 800 x 525 at 25 MHz);
-//   0x1000..0x1fff the voice engine (Ф3, src/fw/kg_vmix.h): the model kg_vmodel.c runs by its sample clock (48 kHz
+//   0x1000..0x2fff the voice engine (Ф3, src/fw/kg_vmix.h): the model kg_vmodel.c runs by its sample clock (48 kHz
 //   of the time incl. idle); its interrupt = the external interrupt (CSR 0xBC0 mask, mie.MEIE, mstatus.MIE; the
 //   CSRs, the trap entry and mret as VexRiscv; misaligned accesses do not trap here, they are counted). IDLE and
 //   FRAME_WAIT end early when the interrupt rises (as the SoC); FRAME reads the frames waited to their end.
-//   --wav: the engine output; --vtrace: its writes { sample clocks done, offset, value } (u32 x 3) and --vmem:
-//   the SDRAM at the end, for the RTL bench (sim/tb_voice). The map is the board's (src/rtl/ft2_soc.v): the
+//   --wav: the engine output; --vtrace: its writes { sample clocks done, offset, value } (u32 x 3; the last record
+//   { sample clocks, 0xffffffff, 0 }) and --vmem: the SDRAM at mark N (default: the end; before a quit frees
+//   the module), for the replay (vreplay) and the RTL bench (tb_voice). The map is the board's (src/rtl/ft2_soc.v): the
 //   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
 //   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
@@ -88,6 +89,7 @@ int main(int argc, char **argv) {
     uint32_t wfifo = 0;
     const char *shotdir = ".";
     const char *wav_path = nullptr, *vmem_path = nullptr;
+    long vmem_mark = -1;
     FILE *vtrace = nullptr;
     FILE *prof = 0;
     std::vector<std::pair<std::string, std::string>> files;
@@ -116,6 +118,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wav")) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--vtrace")) vtrace = fopen(argv[++i], "wb");
         else if (!strcmp(argv[i], "--vmem")) vmem_path = argv[++i];
+        else if (!strcmp(argv[i], "--vmem-mark")) vmem_mark = atol(argv[++i]);
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
@@ -189,7 +192,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s %08x at pc %08x ra %08x after %llu\n", what, a, pc, x[1], (unsigned long long)ninstr);
         exit(3);
     };
+    auto vmem_dump = [&]() { FILE *q = fopen(vmem_path, "wb"); if (q) { fwrite(sdram.data(), 1, SDRAM_SIZE, q); fclose(q); } };
     auto print_mark = [&](uint32_t id) {
+        if (vmem_path && (long)id == vmem_mark) vmem_dump();
         Cnt d; double b = busy();
         d.instr = ninstr - mark0.instr;
         for (int r = 0; r < 2; r++) { d.im[r] = tot.im[r] - mark0.im[r]; d.dm[r] = tot.dm[r] - mark0.dm[r]; d.st[r] = tot.st[r] - mark0.st[r]; }
@@ -210,6 +215,7 @@ int main(int argc, char **argv) {
     auto ld = [&](uint32_t a, int sz) -> uint32_t {
         if (a & (sz - 1)) { misal++; misal_pc[pc]++; }   // VexRiscv traps: kg_trap.c emulates it (MISAL_CYCLES each)
         if (a & 0x80000000u) {
+            if (a - 0x80001000u < KG_VWIN) { eng_sync(); return kg_vmodel_read(a - 0x80001000u); }
             switch (a & 0xfff) {
             case 0x0c: return (uint32_t)(uint64_t)busy();
             case 0x40: { uint64_t us = (uint64_t)(now_cycles() / mhz); us_hi_latch = (uint32_t)(us >> 32); return (uint32_t)us; }
@@ -220,7 +226,6 @@ int main(int argc, char **argv) {
             case 0x64: return spi_cs;
             case 0x68: return spi_div;
             }
-            if ((a & 0xf000) == 0x1000) { eng_sync(); return kg_vmodel_read(a & 0xfff); }
             return 0;
         }
         uint8_t *p = host(a, reg);
@@ -234,11 +239,11 @@ int main(int argc, char **argv) {
     auto st = [&](uint32_t a, uint32_t v, int sz) {
         if (a & (sz - 1)) { misal++; misal_pc[pc]++; }
         if (a & 0x80000000u) {
-            if ((a & 0xf000) == 0x1000) {
+            if (a - 0x80001000u < KG_VWIN) {
                 tot.vreg++;
                 eng_sync();
-                if (vtrace) { uint32_t w[3] = { (uint32_t)eng_n, a & 0xfff, v }; fwrite(w, 4, 3, vtrace); }
-                kg_vmodel_write(a & 0xfff, v);
+                if (vtrace) { uint32_t w[3] = { (uint32_t)eng_n, a - 0x80001000u, v }; fwrite(w, 4, 3, vtrace); }
+                kg_vmodel_write(a - 0x80001000u, v);
                 irq_chk = 0;
                 return;
             }
@@ -439,11 +444,11 @@ int main(int argc, char **argv) {
     kg_vmodel_report();
     fprintf(stderr, "VOICE interrupts %llu, sample clocks %llu, late samples %u\n", (unsigned long long)n_irq,
             (unsigned long long)eng_n, kg_vmodel_read(KG_VLATE_OFS));
-    if (vtrace) fclose(vtrace);
-    if (vmem_path) { FILE *q = fopen(vmem_path, "wb"); if (q) { fwrite(sdram.data(), 1, SDRAM_SIZE, q); fclose(q); } }
+    if (vtrace) { uint32_t w[3] = { (uint32_t)eng_n, 0xffffffffu, 0 }; fwrite(w, 4, 3, vtrace); fclose(vtrace); }
+    if (vmem_path && vmem_mark < 0) vmem_dump();
     if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi wait %.1f ms, bytes lost (written while busy) %llu\n", spi_cyc / (mhz * 1000.0), (unsigned long long)spi_lost); }
     if (sd.present && sd_out && !sd.save(sd_out)) return 2;
-    if (misal > 10000) {   // where (addr2line -e ft2.elf)
+    if (misal) {   // where (addr2line -e ft2.elf)
         std::vector<std::pair<uint64_t, uint32_t>> v;
         for (auto &e : misal_pc) v.push_back({e.second, e.first});
         std::sort(v.rbegin(), v.rend());

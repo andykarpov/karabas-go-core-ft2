@@ -38,6 +38,8 @@ static FILE *wav;
 static uint32_t wav_bytes;
 /* the tick control (kg_vmix.h) */
 static int run, pending, armed;
+/* the worst single sample (the RTL budget): voices applied, forks, line reads, voices played, wrap quotient bits */
+static uint32_t ps_apply, ps_fork, ps_fetch, ps_act, ps_div, mx_apply, mx_fork, mx_fetch, mx_act, mx_div, mx_sum;
 static uint32_t pend_len, tick_left, late, nsmp;
 static int16_t out_l, out_r;
 
@@ -72,7 +74,7 @@ void kg_vmodel_apply(void)
         {   /* the old sound goes on in slot i + 32, ramped to 0 in 5 ms */
             mvoice_t *o = &mv[KG_VOICES + i];
             *o = *v;
-            o->tl = o->tr = 0; o->ramp = r->framp;
+            o->tl = o->tr = 0; o->ramp = r->framp & KG_VW_RAMP; ps_fork++;
             o->dgl = r->fdgain_l; o->dgr = r->fdgain_r;
             if (!o->ramp) o->on = 0;
         }
@@ -84,14 +86,15 @@ void kg_vmodel_apply(void)
             v->back = 0; v->base = r->base; v->end = r->end; v->ls = r->loop_start; v->ll = r->loop_len;
             v->pos = r->pos; v->frac = 0; v->line_tag = 0;
         }
-        if (f & VF_DELTA) v->delta = ((uint64_t)r->delta_hi << 32) | r->delta_lo;
+        if (f & VF_DELTA) v->delta = ((uint64_t)(r->delta_hi & KG_VW_DHI) << 32) | r->delta_lo;
         if (f & VF_GAIN)
         {
-            v->tl = r->gain_l; v->tr = r->gain_r; v->ramp = r->ramp;
+            v->tl = r->gain_l & KG_VW_GAIN; v->tr = r->gain_r & KG_VW_GAIN; v->ramp = r->ramp & KG_VW_RAMP;
             if (v->ramp) { v->dgl = r->dgain_l; v->dgr = r->dgain_r;
-                           v->gl = (int64_t)r->gain0_l << 16; v->gr = (int64_t)r->gain0_r << 16; }
-            else { v->gl = (int64_t)r->gain_l << 16; v->gr = (int64_t)r->gain_r << 16; v->dgl = v->dgr = 0; }
+                           v->gl = (int64_t)(r->gain0_l & KG_VW_GAIN) << 16; v->gr = (int64_t)(r->gain0_r & KG_VW_GAIN) << 16; }
+            else { v->gl = (int64_t)v->tl << 16; v->gr = (int64_t)v->tr << 16; v->dgl = v->dgr = 0; }
         }
+        ps_apply++;
         r->flags = 0;
     }
 }
@@ -115,8 +118,8 @@ static inline void fetch(mvoice_t *v, int32_t idx)
     uint32_t sz = v->is16 ? 2 : 1;
     uint32_t a0 = (uint32_t)v->base + (uint32_t)idx * sz, a1 = a0 + 2 * sz - 1;
     uint32_t t0 = (a0 >> line_bits) + 1, t1 = (a1 >> line_bits) + 1;
-    if (v->line_tag != t0 && v->line_tag != t1) { n_fetch++; win_fetch++; }
-    if (t0 != t1) { n_fetch++; win_fetch++; }   /* a pair across two lines: the second line too */
+    if (v->line_tag != t0 && v->line_tag != t1) { n_fetch++; win_fetch++; ps_fetch++; }
+    if (t0 != t1) { n_fetch++; win_fetch++; ps_fetch++; }   /* a pair across two lines: the second line too */
     v->line_tag = t1;
 }
 
@@ -128,7 +131,13 @@ static void advance(mvoice_t *v)
     if (p < (uint32_t)v->end) { v->pos = (int32_t)p; return; }
     if (v->loop == 0) { v->on = 0; return; }
     if (v->ll < 2) p = (uint32_t)v->ls;
-    else do {   /* = ls + (p - end) % ll; ping-pong: the direction flips at each wrap (the RTL loops the same way) */
+    else
+    {   /* the RTL divides: ov = p - end < 2^17, quotient bits = its divider's steps */
+        uint32_t q = (p - (uint32_t)v->end) / (uint32_t)v->ll, b = 0;
+        while (q) { b++; q >>= 1; }
+        if (b > ps_div) ps_div = b;
+    }
+    if (v->ll >= 2) do {   /* = ls + (p - end) % ll; ping-pong: the direction flips at each wrap (the RTL loops the same way) */
         p -= (uint32_t)v->ll;
         if (v->loop == 2) v->back ^= 1;
     } while (p >= (uint32_t)v->end);
@@ -164,6 +173,7 @@ void kg_vmodel_render(uint32_t n)
                 advance(v);
             }
             if (act > active_max) active_max = act;
+            ps_act = act;
             /* 1 ms windows: the worst read rate */
             if (++win_n == 48) { if (win_fetch > win_max) win_max = win_fetch; win_fetch = 0; win_n = 0; }
             L >>= 2; R >>= 2;   /* headroom for 32 voices (the level is compared by correlation) */
@@ -191,6 +201,13 @@ void kg_vmodel_strobe(void)
         else if (armed) late++;
     }
     kg_vmodel_render(1);
+    if (ps_apply > mx_apply) mx_apply = ps_apply;
+    if (ps_fork > mx_fork) mx_fork = ps_fork;
+    if (ps_fetch > mx_fetch) mx_fetch = ps_fetch;
+    if (ps_act > mx_act) mx_act = ps_act;
+    if (ps_div > mx_div) mx_div = ps_div;
+    if (ps_apply + ps_fork + ps_fetch + ps_act > mx_sum) mx_sum = ps_apply + ps_fork + ps_fetch + ps_act;
+    ps_apply = ps_fork = ps_fetch = ps_act = ps_div = 0;
     nsmp++;
     if (tick_left) tick_left--;
 }
@@ -206,7 +223,7 @@ uint32_t kg_vmodel_to_irq(void)
 
 void kg_vmodel_write(uint32_t ofs, uint32_t v)
 {
-    if (ofs < sizeof(kg_vreg_t) * KG_VOICES)
+    if (ofs < 0x1000u)
     {   /* a word of the blocks */
         ((volatile uint32_t *)kg_vregs_host)[ofs >> 2] = v;
         return;
@@ -237,6 +254,8 @@ void kg_vmodel_report(void)
     printf("VMODEL %.2f s: line %d B, voice-samples/out %.2f, reads/out avg %.3f, worst 1 ms %.3f (%llu reads), active max %llu\n",
            n_out / 48000.0, 1 << line_bits, (double)n_voice_smp / n_out, (double)n_fetch / n_out, win_max / 48.0,
            (unsigned long long)win_max, (unsigned long long)active_max);
+    printf("VMODEL worst sample: applied %u, forks %u, line reads %u, voices on %u, wrap quotient bits %u, sum %u\n",
+           mx_apply, mx_fork, mx_fetch, mx_act, mx_div, mx_sum);
     printf("VMODEL triggers %llu: 16-bit %llu, ping-pong %llu; immediate stops %llu; late samples %u\n", (unsigned long long)n_trig,
            (unsigned long long)n_trig16, (unsigned long long)n_trigpp, (unsigned long long)n_stops, (unsigned)late);
 }

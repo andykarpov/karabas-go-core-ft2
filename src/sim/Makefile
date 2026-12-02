@@ -1,7 +1,12 @@
 # the Ф0 ISS (see iss.cpp)
-iss: iss.cpp sdcard.h ../fw/kg_vmodel.c ../fw/kg_vmix.h
-	gcc -O2 -DKG_VMODEL_ISS -c -o kg_vmodel_iss.o ../fw/kg_vmodel.c
+iss: iss.cpp sdcard.h kg_vmodel_iss.o
 	g++ -O2 -o $@ $< kg_vmodel_iss.o
+kg_vmodel_iss.o: ../fw/kg_vmodel.c ../fw/kg_vmix.h
+	gcc -O2 -DKG_VMODEL_ISS -c -o $@ $<
+
+# Ф3: the model replayed from an ISS trace + SDRAM snapshot (must equal the ISS --wav)
+vreplay: vreplay.c kg_vmodel_iss.o
+	gcc -O2 -o $@ $< kg_vmodel_iss.o
 
 # Ф1: the SoC RTL (ft2_tb = ft2_soc + ft2_video) on the pin models of the SDRAM / SRAM: obj_rtl/tb_rtl
 CORE ?= VexRiscv_16k2wd
