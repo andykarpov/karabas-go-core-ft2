@@ -32,6 +32,7 @@ struct SdCard {
     bool multi = false; uint32_t mlba = 0;
     int wstate = 0;                         // CMD24 / CMD25: 1 waiting for the token, 2 taking the data
     bool wmulti = false;                    // CMD25: 0xFC a block, 0xFD the stop token
+    bool wabort = false;                    // CMD25 after a rejected block: only CMD12 may follow (spec 7.3.3.1)
     int wgap = 0;                           // bytes since R1 of CMD24 (NWR >= 1 after the R1 byte)
     uint32_t wlba = 0; int wn = 0; uint8_t wbuf[514];
     int busy = 0;                           // bytes of a write busy still to send
@@ -124,7 +125,7 @@ struct SdCard {
         case 17: r1(0x00); block(arg); break;
         case 18: r1(0x00); multi = true; mlba = arg; block(mlba++); break;
         case 12:
-            multi = false;
+            multi = false; wabort = false;
             out.push_back(0x3C);                            // the stuff byte: data, not a response
             r1(0x00);
             for (int i = (int)(rand32() % 4); i > 0; i--) out.push_back(0x00);   // busy
@@ -133,6 +134,7 @@ struct SdCard {
         case 25: r1(0x00); wstate = 1; wmulti = true; wlba = arg; wgap = -2; break;
         default: r1(0x04 | idle); break;                   // illegal command
         }
+        if (wabort && c != 12) { errors++; wabort = false; }
     }
     uint8_t next_out() {
         if (!present || !cs) return 0xFF;
@@ -165,7 +167,7 @@ struct SdCard {
                 if (!bad && ((err_every && wr_n % err_every == 0) || (werr_every && wr_n % werr_every == 0))) { bad = true; injected++; }
                 if (!bad && die_after >= 0 && (long long)writes >= die_after) { bad = true; injected++; }
                 out.clear();
-                if (bad) { crc_errs++; out.push_back(0x0B); }
+                if (bad) { crc_errs++; out.push_back(0x0B); if (wmulti) { wmulti = false; wabort = true; wstate = 0; } }
                 else {
                     if (wlba < sectors()) for (int i = 0; i < 512; i++) img[(size_t)wlba * 512 + i] = wbuf[i];
                     else errors++;
@@ -175,6 +177,8 @@ struct SdCard {
                 }
                 for (int i = 1 + (int)(rand32() % 40); i > 0; i--) out.push_back(0x00);   // busy
             }
+        } else if (wabort && ncmd == 0 && (in == 0xFC || in == 0xFD)) {
+            errors++;                                       // a token after a rejected block: CMD12 expected
         } else if (ncmd > 0 || (in & 0xC0) == 0x40) {
             if (ncmd >= 6) ncmd = 0;
             if (ncmd == 0 && !out.empty() && out.front() == 0x00 && !multi) errors++;   // a command while busy

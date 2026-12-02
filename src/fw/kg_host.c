@@ -76,3 +76,7 @@ int main(int argc, char *argv[])
     char *args[] = { "ft2", 0 };
     return ft2_main(1, args);
 }
+
+/* the host writes its files through the C library: no failed SD write to report (syscalls.c on the board) */
+int kg_wfail_pending;
+void kg_wfail_poll(void) { }

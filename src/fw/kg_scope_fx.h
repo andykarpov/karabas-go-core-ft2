@@ -55,6 +55,7 @@
 #define NO_INTERPOLATION16 \
 	fSample = s16[0] * 6;
 
+/* |p2 - p1| <= 65535, x15 <= 32767: the product < 2^31 (the margin is thin: keep x in Q15, p in Q15) */
 #define LINEAR_INTERPOLATION(s, f, smpBits) \
 { \
 	const int32_t x15 = (uint32_t)(f) >> (SCOPE_FRAC_BITS-15); \

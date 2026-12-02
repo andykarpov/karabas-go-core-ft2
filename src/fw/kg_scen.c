@@ -38,6 +38,7 @@
 #include "kg_plat.h"
 
 void kg_scopes_poll(void);   /* ft2_scopes.c (prep.py) */
+void kg_wfail_poll(void);    /* syscalls.c: the message of a failed file write */
 void updateNewInstrument(void);   /* ft2_inst_ed.c */
 const char *kg_scen_path = "scen.txt";
 
@@ -202,6 +203,7 @@ void kg_frame_hook(void)
     frame++;
     kg_audio_poll();
     kg_scopes_poll();
+    kg_wfail_poll();
 
     if (key_up_sc >= 0 && frame >= resume_at) { ev_key(SDL_KEYUP, key_up_sc, key_up_sym); key_up_sc = -1; kgsdl_mods(0); }
     if (btn_up && frame >= resume_at) { kgsdl_mouse(mx, my, 0); ev_button(SDL_MOUSEBUTTONUP, mx, my); btn_up = 0; }

@@ -42,10 +42,19 @@ typedef struct { char name[56]; uint32_t addr, size; } ftab_t;
    seeks only move pos; a read of whole sectors at a sector boundary goes straight into the caller's buffer.
    kind 4: a file of the SD card opened write only (the saves): writes gathered in the window and given to FatFs
    WIN at a time (kg_sd.c writes the runs by CMD25), flushed before a seek and at close. ft2-clone does not check
-   fclose: if any write of the file failed, close shows the message itself. */
+   fclose, and the sample saver not even fwrite: if any write of the file failed, close sets kg_wfail_pending and
+   the next frame shows a message (kg_wfail_poll), unless ft2-clone shows its own first (okBox clears the flag,
+   prep): one message either way. */
 #define WIN 32768
 static struct { int kind; const ftab_t *f; uint32_t pos; int h; char *win; uint32_t wstart, wlen; int werr; } fds[NFD];
 int16_t okBox(int16_t type, const char *headline, const char *text, void (*cb)(void));   /* ft2_sysreqs.c */
+int kg_wfail_pending;
+void kg_wfail_poll(void)   /* the frame hook */
+{
+    if (!kg_wfail_pending) return;
+    kg_wfail_pending = 0;
+    okBox(0, "System message", "Error writing the file to the SD card: the file is incomplete!", NULL);
+}
 
 /* the sims (ISS, tb_rtl) put "KGFT" after the 64 entries of the table; on the board the SDRAM there is what
    it was: no files, the input of the board (kg_board.c) */
@@ -106,8 +115,7 @@ int _close(int fd)
     int e = wflush(d);
     int r = d->kind >= 2 ? kg_fs_close(d->h) : 0;
     if (!r) r = e;
-    if (d->kind == 4 && (r || d->werr))
-        okBox(0, "System message", "Error writing the file to the SD card: the file is incomplete!", NULL);
+    if (d->kind == 4 && (r || d->werr)) kg_wfail_pending = 1;
     if (d->kind >= 3) free(d->win);
     d->kind = 0;
     return r < 0 ? fail(-r) : 0;

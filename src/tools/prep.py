@@ -38,6 +38,10 @@ EDITS = {
     # the "threads" of ft2-clone (load / save) run in the main loop here: okBoxThreadSafe would wait for the main
     # loop to show its box forever (a save error hung the board); show it at once
     "ft2_sysreqs.c": [
+        # a message of ft2-clone itself: the one of a failed file write (syscalls.c) is not shown on top of it
+        ("int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
+         "int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
+         "\tkg_wfail_pending = 0; // karabas: syscalls.c\n"),
         ("int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
          "int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
          "\treturn okBox(type, headline, text, checkBoxCallback); // karabas: no threads\n"),

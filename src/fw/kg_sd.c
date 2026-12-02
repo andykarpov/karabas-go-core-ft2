@@ -211,6 +211,17 @@ int sd_init(void) {
 static uint32_t baddr(uint32_t lba) { return hc ? lba : lba * 512; }
 
 // count blocks from lba by CMD18 (one block: CMD17): 0 done, else the failure; *done = the blocks read good
+// CMD12 (CS low): ends a CMD18, and a CMD25 after a rejected block (SD spec 7.3.3.1: not the stop token there)
+static void stop_tran(void) {
+  uint8_t b12[6] = { 0x40 | 12, 0, 0, 0, 0, 0 };   // STOP_TRANSMISSION
+  b12[5] = crc7(b12, 5);
+  spi_send(b12, 6);
+  spi_xfer(0xFF);                  // the stuff byte (still data): not the response
+  r1();
+  uint32_t t0 = now_us();
+  while (spi_xfer(0xFF) != 0xFF && now_us() - t0 < 500000u) ;
+}
+
 static int read_run(uint32_t lba, uint8_t *buf, uint32_t count, uint32_t *done) {
   *done = 0;
   SD_CS;
@@ -229,13 +240,7 @@ static int read_run(uint32_t lba, uint8_t *buf, uint32_t count, uint32_t *done) 
     if (rc) break;
     *done = i + 1;
   }
-  uint8_t b12[6] = { 0x40 | 12, 0, 0, 0, 0, 0 };   // STOP_TRANSMISSION
-  b12[5] = crc7(b12, 5);
-  spi_send(b12, 6);
-  spi_xfer(0xFF);                  // the stuff byte (still data): not the response
-  r1();
-  uint32_t t0 = now_us();
-  while (spi_xfer(0xFF) != 0xFF && now_us() - t0 < 500000u) ;
+  stop_tran();
   SD_RELEASE();
   return rc;
 }
@@ -307,11 +312,14 @@ static int write_run(uint32_t lba, const uint8_t *buf, uint32_t count) {
     while (spi_xfer(0xFF) != 0xFF)
       if (now_us() - t0 > 500000u) { rc = 53; break; }
   }
-  spi_xfer(0xFD);                    // the stop token (after an error too), a byte, then the busy
-  spi_xfer(0xFF);
-  uint32_t t0 = now_us();
-  while (spi_xfer(0xFF) != 0xFF)
-    if (now_us() - t0 > 500000u) { SD_RELEASE(); return 54; }
+  if (rc) stop_tran();               // a block rejected (or its busy too long): CMD12
+  else {
+    spi_xfer(0xFD);                  // all taken: the stop token, a byte, then the busy
+    spi_xfer(0xFF);
+    uint32_t t0 = now_us();
+    while (spi_xfer(0xFF) != 0xFF)
+      if (now_us() - t0 > 500000u) { SD_RELEASE(); return 54; }
+  }
   SD_RELEASE();
   SD_CS;
   r = cmd(13, 0);

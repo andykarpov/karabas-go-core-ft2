@@ -6,7 +6,10 @@
 #     names; compared byte for byte with the saves of the host build.
 #  B: Disk Op itself (mouse, keys, text): Save with a typed long name (spaces, å), the overwrite request, Make dir,
 #     Rename of a name with å, Delete, Rename to Final.xm.
-#  Files nobody touched (in DIR, the fragments) are checked byte for byte after every run.
+#  C: the other saves of Disk Op through the write window (WAV / IFF fix their headers by fseek / ftell):
+#     instrument, sample as RAW, IFF, WAV, pattern, track; then Save config (FT2.CFG): all equal the host's.
+#  Files nobody touched (in DIR, the fragments) are checked byte for byte after every run; any protocol error of
+#  the card model (a token or command the card would not take) fails the run.
 # Usage: test_sdwrite.sh <module.xm> [work dir]   (make rv32 host; make iss fatimg in src/sim first)
 set -e
 X=$(realpath "${1:?module}"); W=${2:-$(mktemp -d)}
@@ -90,6 +93,20 @@ wait 10
 shot b_end
 quit
 EOF
+sv() {   # $1 the Item radio y, $2 more clicks, $3 the name: one Disk Op save
+  printf 'click 12 %d\nwait 3\n%s\nclick 160 163\nwait 2\n%s\ntext %s\nwait 1\nkey return\nwait 2\nclick 99 10\nwait 20\n' "$1" "$2" "$bs" "$3"
+}
+{ printf 'wait 2\nload song.xm\nwait 3\nshow diskop\nwait 3\n'; sv 35 "" INS1
+  sv 49 "click 10 105
+wait 2" SMP_RAW; sv 49 "click 10 119
+wait 2" SMP_IFF; sv 49 "click 10 133
+wait 2" SMP_WAV
+  sv 64 "" PAT1; sv 78 "" TRK1; printf 'show config\nwait 3\nptn frm\nwait 2\nclick 50 146\nwait 5\nquit\n'; } > c.txt
+CFILES="INS1.xi SMP_RAW.raw SMP_IFF.iff SMP_WAV.wav PAT1.xp TRK1.xt"
+# the host reference of C: the files in its Disk Op directory (here), FT2.CFG in $HOME/FT2 clone
+rm -rf hc; mkdir -p "hc/FT2 clone"; cp c.txt song.xm hc/
+(cd hc && HOME=$PWD XDG_CONFIG_HOME=$PWD "$HOST" c.txt /dev/null > host.log 2>&1)
+for f in $CFILES "FT2 clone/FT2.CFG"; do test -s "hc/$f" || { echo "host: no $f"; exit 1; }; done
 # the host reference: the saves of A (the Disk Op directory of the host build is $HOME/FT2 clone)
 rm -rf host; mkdir -p "host/FT2 clone/DIR"; cp a.txt song.xm host/; head -c 300000 /dev/urandom > "host/FT2 clone/OLD.XM"
 (cd host && HOME=$PWD "$HOST" a.txt /dev/null > host.log 2>&1)
@@ -144,6 +161,7 @@ for fs in fat16 fat32 exfat; do
     if kept $fs; then res="$res kept=ok"; else res="$res kept=BAD"; fail=1; fi
     case "$ck" in *"clean"*|*"files, "*) ;; *) fail=1 ;; esac
     echo "$fs err=$err A:$res | fsck: $ck"; echo "   $sd"
+    case "$sd" in *"protocol-errors 0"*) ;; *) fail=1 ;; esac
     # B
     "$ISS" "$BIN" --file scen.txt=b.txt --file song.xm=song.xm --sd $img --sd-out out.img --sd-err $err --shotdir . > iss.log 2>&1 || true
     sd=$(grep "^SD cmds" iss.log); ck=$(fsck_of $fs); res=""
@@ -156,6 +174,18 @@ for fs in fat16 fat32 exfat; do
     if kept $fs; then res="$res kept=ok"; else res="$res kept=BAD"; fail=1; fi
     case "$ck" in *"clean"*|*"files, "*) ;; *) fail=1 ;; esac
     echo "$fs err=$err B:$res | fsck: $ck"; echo "   $sd"
+    case "$sd" in *"protocol-errors 0"*) ;; *) fail=1 ;; esac
+    # C
+    "$ISS" "$BIN" --file scen.txt=c.txt --file song.xm=song.xm --sd $img --sd-out out.img --sd-err $err > iss.log 2>&1 || true
+    sd=$(grep "^SD cmds" iss.log); ck=$(fsck_of $fs); res=""
+    for f in $CFILES FT2.CFG; do
+      ref="hc/$f"; [ $f = FT2.CFG ] && ref="hc/FT2 clone/FT2.CFG"
+      if get $fs out.img $f k.bin && cmp -s k.bin "$ref"; then res="$res $f=ok"; else res="$res $f=BAD"; fail=1; fi
+    done
+    if kept $fs; then res="$res kept=ok"; else res="$res kept=BAD"; fail=1; fi
+    case "$ck" in *"clean"*|*"files, "*) ;; *) fail=1 ;; esac
+    case "$sd" in *"protocol-errors 0"*) ;; *) fail=1 ;; esac
+    echo "$fs err=$err C:$res | fsck: $ck"; echo "   $sd"
   done
 done
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }

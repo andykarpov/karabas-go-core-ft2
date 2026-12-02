@@ -17,6 +17,7 @@ int kg_usleep(useconds_t us);
 /* karabas hooks patched into ft2-clone (src/tools/prep.py), see kg_plat.h */
 #include <stddef.h>
 void kg_frame_hook(void);
+extern int kg_wfail_pending;             /* syscalls.c: a file write failed, no message yet */
 uint32_t *kg_fb_alloc(size_t bytes);
 void kg_pat_begin(void);                /* kg_pat.c: writePattern into a shadow, then one copy */
 void kg_pat_end(void);
