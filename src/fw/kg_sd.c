@@ -48,6 +48,8 @@ static uint32_t nsec = 0;
 static int crc_on = 0;           // the card checks CRCs (CMD59 accepted)
 static int wp = 0;               // writes stopped after a failure (until sd_init)
 static uint32_t n_retry = 0;     // retries since the init (sd_stats)
+// the time (us) in sd_read / its data token waits / sd_write / its busy waits: the diagnostics of kg_busy.c
+static uint32_t t_rd, t_tok, t_wr, t_busy;
 
 static uint8_t crc7(const uint8_t *d, int n) {
   uint8_t crc = 0;
@@ -100,9 +102,10 @@ static int block_read(uint8_t *buf) {
   for (;;) {
     uint8_t v = spi_xfer(0xFF);
     if (v == 0xFE) break;
-    if (v != 0xFF) return 2;
-    if (now_us() - t0 > 100000u) return 3;
+    if (v != 0xFF) { t_tok += now_us() - t0; return 2; }
+    if (now_us() - t0 > 100000u) { t_tok += now_us() - t0; return 3; }
   }
+  t_tok += now_us() - t0;
   // pipelined (Ф2, the loads): the next byte is started as soon as one is in, and its CRC is done while the
   // next one shifts (spi_master holds the byte read until the next write)
   uint16_t c = 0;
@@ -125,6 +128,7 @@ uint32_t sd_sectors(void) { return nsec; }
 int sd_wp(void) { return wp; }
 int sd_crc(void) { return crc_on; }
 uint32_t sd_retries(void) { return n_retry; }
+void sd_times(uint32_t t[4]) { t[0] = t_rd; t[1] = t_tok; t[2] = t_wr; t[3] = t_busy; }
 
 int sd_init(void) {
   hc = 0;
@@ -245,7 +249,14 @@ static int read_run(uint32_t lba, uint8_t *buf, uint32_t count, uint32_t *done) 
   return rc;
 }
 
+static int sd_read_(uint32_t lba, uint8_t *buf, uint32_t count);
 int sd_read(uint32_t lba, uint8_t *buf, uint32_t count) {
+  uint32_t t0 = now_us();
+  int rc = sd_read_(lba, buf, count);
+  t_rd += now_us() - t0;
+  return rc;
+}
+static int sd_read_(uint32_t lba, uint8_t *buf, uint32_t count) {
   int tries = 0;
   while (count) {
     uint32_t done;
@@ -279,6 +290,7 @@ static int write_one(uint32_t lba, const uint8_t *buf) {
   uint32_t t0 = now_us();
   while (spi_xfer(0xFF) != 0xFF)
     if (now_us() - t0 > 500000u) { SD_RELEASE(); return 33; }
+  t_busy += now_us() - t0;
   SD_RELEASE();
   if (rc) return rc;
   SD_CS;
@@ -311,6 +323,7 @@ static int write_run(uint32_t lba, const uint8_t *buf, uint32_t count) {
     uint32_t t0 = now_us();
     while (spi_xfer(0xFF) != 0xFF)
       if (now_us() - t0 > 500000u) { rc = 53; break; }
+    t_busy += now_us() - t0;
   }
   if (rc) stop_tran();               // a block rejected (or its busy too long): CMD12
   else {
@@ -319,6 +332,7 @@ static int write_run(uint32_t lba, const uint8_t *buf, uint32_t count) {
     uint32_t t0 = now_us();
     while (spi_xfer(0xFF) != 0xFF)
       if (now_us() - t0 > 500000u) { SD_RELEASE(); return 54; }
+    t_busy += now_us() - t0;
   }
   SD_RELEASE();
   SD_CS;
@@ -330,7 +344,14 @@ static int write_run(uint32_t lba, const uint8_t *buf, uint32_t count) {
 }
 
 #define RUN 32                       // blocks a run (the read back buffer: 16 KB)
+static int sd_write_(uint32_t lba, const uint8_t *buf, uint32_t count);
 int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count) {
+  uint32_t t0 = now_us();
+  int rc = sd_write_(lba, buf, count);
+  t_wr += now_us() - t0;
+  return rc;
+}
+static int sd_write_(uint32_t lba, const uint8_t *buf, uint32_t count) {
   static uint8_t check[RUN * 512];
   if (wp) return 40;
   while (count) {
