@@ -2,7 +2,9 @@
    (linear interpolation, ft2-clone loop semantics incl. ping-pong, gain ramps, fork to the fade-out slot) and
    counts the SDRAM reads a per-voice line buffer would make.
    Output: a 16-bit stereo WAV (compare with the reference of the float mixer, linear interpolation) and the read
-   statistics (kg_vmodel_report). Not bit-exact to anything yet: the Ф3 RTL is checked against this model. */
+   statistics (kg_vmodel_report). Ф3: the arithmetic is the one of the RTL (docs/PLAN.md "Ф3 — ход работ"), bit
+   for bit: no division, no multiplication of a step by a length (the CPU gives the starts and the steps), the loop
+   wrap by subtraction; the RTL bench compares its PCM with this model byte by byte. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -21,13 +23,12 @@ typedef struct {
 } mvoice_t;
 
 static mvoice_t mv[NV];
-static uint32_t quick_ramp = 240;     /* 5 ms at 48 kHz (ft2-clone quickVolRampSamples) */
 static int line_bits = 4;             /* 16-byte bursts: 8 16-bit words */
 static uint64_t n_stops, n_trig16, n_trigpp, n_trig, n_out, n_fetch, n_voice_smp, win_fetch, win_max, win_n, active_max;
 static FILE *wav;
 static uint32_t wav_bytes;
 
-void kg_vmodel_config(int lbits, uint32_t qramp) { line_bits = lbits; quick_ramp = qramp; }
+void kg_vmodel_config(int lbits) { line_bits = lbits; }
 
 static void wav_hdr(void)
 {
@@ -41,6 +42,13 @@ void kg_vmodel_wav(const char *path) { wav = fopen(path, "wb"); wav_bytes = 0; i
 /* the boundary: apply the registers written for this tick */
 void kg_vmodel_apply(void)
 {
+    /* ft2-clone resetRampVolumes: the voices of the channels are at their targets at the start of a tick (a ramp
+       ends there at the latest); the fade-out voices go on */
+    for (int i = 0; i < KG_VOICES; i++)
+    {
+        mvoice_t *v = &mv[i];
+        v->gl = (int64_t)v->tl << 16; v->gr = (int64_t)v->tr << 16; v->dgl = v->dgr = 0; v->ramp = 0;
+    }
     for (int i = 0; i < KG_VOICES; i++)
     {
         volatile kg_vreg_t *r = &KG_VREGS[i];
@@ -51,8 +59,9 @@ void kg_vmodel_apply(void)
         {   /* the old sound goes on in slot i + 32, ramped to 0 in 5 ms */
             mvoice_t *o = &mv[KG_VOICES + i];
             *o = *v;
-            o->tl = o->tr = 0; o->ramp = quick_ramp;
-            o->dgl = -o->gl / (int64_t)quick_ramp; o->dgr = -o->gr / (int64_t)quick_ramp;
+            o->tl = o->tr = 0; o->ramp = r->framp;
+            o->dgl = r->fdgain_l; o->dgr = r->fdgain_r;
+            if (!o->ramp) o->on = 0;
         }
         if (f & VF_STOP) v->on = 0;
         if (f & VF_TRIGGER)
@@ -67,9 +76,7 @@ void kg_vmodel_apply(void)
         {
             v->tl = r->gain_l; v->tr = r->gain_r; v->ramp = r->ramp;
             if (v->ramp) { v->dgl = r->dgain_l; v->dgr = r->dgain_r;
-                           /* the start of the ramp: the previous target, or 0 on a trigger (the CPU's l0 / r0) */
-                           v->gl = ((int64_t)r->gain_l << 16) - (int64_t)r->dgain_l * r->ramp;
-                           v->gr = ((int64_t)r->gain_r << 16) - (int64_t)r->dgain_r * r->ramp; }
+                           v->gl = (int64_t)r->gain0_l << 16; v->gr = (int64_t)r->gain0_r << 16; }
             else { v->gl = (int64_t)r->gain_l << 16; v->gr = (int64_t)r->gain_r << 16; v->dgl = v->dgr = 0; }
         }
         r->flags = 0;
@@ -105,14 +112,11 @@ static void advance(mvoice_t *v)
     v->frac = (uint32_t)f;
     if (p < (uint32_t)v->end) { v->pos = (int32_t)p; return; }
     if (v->loop == 0) { v->on = 0; return; }
-    if (v->loop == 1) p = v->ll >= 2 ? (uint32_t)v->ls + (p - (uint32_t)v->end) % (uint32_t)v->ll : (uint32_t)v->ls;
-    else if (v->ll >= 2)
-    {
-        uint32_t ov = p - (uint32_t)v->end, cyc = ov / (uint32_t)v->ll;
-        p = (uint32_t)v->ls + ov % (uint32_t)v->ll;
-        v->back ^= !(cyc & 1);
-    }
-    else p = (uint32_t)v->ls;
+    if (v->ll < 2) p = (uint32_t)v->ls;
+    else do {   /* = ls + (p - end) % ll; ping-pong: the direction flips at each wrap (the RTL loops the same way) */
+        p -= (uint32_t)v->ll;
+        if (v->loop == 2) v->back ^= 1;
+    } while (p >= (uint32_t)v->end);
     v->pos = (int32_t)p;
 }
 

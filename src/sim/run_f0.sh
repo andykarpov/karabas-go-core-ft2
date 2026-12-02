@@ -23,12 +23,12 @@ echo "== the voice engine model vs the float mixer of ft2-clone (linear), 20 s"
 for m in an32 je32 bh32 Synthdub; do
     printf "interp 2\nload $m.xm\nwait 2\nplay\nwait 1200\nquit\n" > "$B/w_$m.txt"
     build/ref/ft2 "$B/w_$m.txt" "$B/ref_$m.wav" >/dev/null
-    build/host/ft2 "$B/w_$m.txt" "$B/kg_$m.wav" 4 | grep VMODEL
+    build/host/ft2 "$B/w_$m.txt" "$B/kg_$m.wav" 5 | grep VMODEL
     python3 src/tools/wavcmp.py "$B/ref_$m.wav" "$B/kg_$m.wav" 0.1
 done
 echo "== stop / load while playing: silence after stop (peak per 0.25 s)"
 printf "interp 2\nload an32.xm\nwait 2\nplay\nwait 300\nstop\nwait 120\nplay\nwait 120\nload je32.xm\nwait 300\nquit\n" > "$B/w_stop.txt"
-build/host/ft2 "$B/w_stop.txt" "$B/kg_stop.wav" 4 | grep triggers
+build/host/ft2 "$B/w_stop.txt" "$B/kg_stop.wav" 5 | grep triggers
 python3 - "$B/kg_stop.wav" <<'PY'
 import sys, wave, numpy as np
 w = wave.open(sys.argv[1]); a = np.frombuffer(w.readframes(w.getnframes()), np.int16).reshape(-1, 2)

@@ -82,13 +82,21 @@ void updateVoices(void)
             {
                 if (status & CS_TRIGGER_VOICE)
                 {
-                    if (l0 | r0) fl |= VF_FORK;   /* the engine ramps the old sound out in 5 ms */
+                    if (l0 | r0)
+                    {   /* the engine ramps the old sound out in 5 ms: its gain at the boundary = the last target */
+                        const int32_t q = audio.quickVolRampSamples;
+                        fl |= VF_FORK;
+                        r->framp = (uint32_t)q;
+                        r->fdgain_l = q ? (int32_t)(-((int64_t)l0 << 16) / q) : 0;
+                        r->fdgain_r = q ? (int32_t)(-((int64_t)r0 << 16) / q) : 0;
+                    }
                     l0 = r0 = 0;                  /* the new one fades in from 0 */
                 }
                 if ((status & CS_TRIGGER_VOICE) || tl != l0 || tr != r0)
                     len = (status & CS_USE_QUICK_VOLRAMP) ? audio.quickVolRampSamples : audio.samplesPerTickInt;
             }
             r->gain_l = tl; r->gain_r = tr;
+            r->gain0_l = l0; r->gain0_r = r0;
             r->ramp = len;
             r->dgain_l = len ? (int32_t)(((int64_t)((int32_t)tl - (int32_t)l0) << 16) / (int32_t)len) : 0;
             r->dgain_r = len ? (int32_t)(((int64_t)((int32_t)tr - (int32_t)r0) << 16) / (int32_t)len) : 0;
@@ -111,6 +119,8 @@ void updateVoices(void)
             if (s->loopLength < 1) loopType = 0;
             if (s->dataPtr == NULL || length < 1)
                 fl |= VF_STOP;
+            else if ((s->flags & SAMPLE_16BIT) && ((uintptr_t)s->dataPtr & 1))
+                fl |= VF_STOP;   /* the engine reads 16-bit samples as halfwords: never odd (prep SMP_DAT_OFFSET) */
             else
             {
                 const int32_t end = loopType ? s->loopStart + s->loopLength : length;

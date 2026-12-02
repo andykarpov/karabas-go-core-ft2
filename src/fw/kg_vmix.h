@@ -16,9 +16,9 @@
 #define VF_LOOP_FWD 0x0004u
 #define VF_LOOP_PP  0x0008u
 #define VF_DELTA    0x0010u      /* new step */
-#define VF_GAIN     0x0020u      /* new gains: start values gain_l0 / r0 (the previous target or 0) and the ramp */
+#define VF_GAIN     0x0020u      /* new gains: the ramp from gain0 by dgain a sample for ramp samples, then the target */
 #define VF_STOP     0x0040u      /* the voice goes off */
-#define VF_FORK     0x0080u      /* before the trigger: copy the running voice to slot + 32, ramp it to 0 */
+#define VF_FORK     0x0080u      /* before the trigger: copy the running voice to slot + 32, ramp it to 0 by fdgain */
 
 typedef struct {
     uint32_t flags;
@@ -29,8 +29,11 @@ typedef struct {
     int32_t  pos;                /* start position (samples) */
     uint32_t delta_hi, delta_lo; /* step 32.32 (ft2-clone MIXER_FRAC_BITS = 32) */
     uint32_t gain_l, gain_r;     /* target gains, 1.0 = 65536 (volume x FT2 sqrt pan table, both 16-bit) */
+    uint32_t gain0_l, gain0_r;   /* the start of the ramp (the previous target, 0 on a trigger) */
     int32_t  dgain_l, dgain_r;   /* change per sample, 16.16 of the gain unit */
     uint32_t ramp;               /* samples of the ramp (0 = jump to the target) */
+    int32_t  fdgain_l, fdgain_r; /* VF_FORK: the change per sample of the fade-out copy (16.16, its gain goes to 0) */
+    uint32_t framp;              /* VF_FORK: its samples (ft2-clone quickVolRampSamples) */
 } kg_vreg_t;
 
 /* immediate stop (not latched to the tick boundary): write the channel number; the engine silences the channel
