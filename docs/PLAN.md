@@ -459,6 +459,15 @@ WAV — в бэклог**; Ф4 = USB MIDI.
   Сборка Mini G 26120214 (55 % LUT, 78 % слайсов, тайминги выполнены). **Плата (2026-12-02, пользователь): MPK
   Mini играет и пишет ноты, всё работает.**
 
+## Ф5 — ход работ (ветка f5-boards)
+
+- Топы Go и Mini делает `src/tools/mktops.py` из топа Mini G (по образцу core-maximite; ucf-пины — как у maximite):
+  Mini — сигма-дельта на AUDIO_L / AUDIO_R, MCU_SCK не на тактовом пине, FT_RESET; Go — VGA + V_CLK (инверсный
+  clk_pix), FT_OE_N = 1, FDC_* = 0, FLASH_CS_N = 1, без ADC и HDMI (строб 48 кГц блока голосов остаётся). SAM2695 на
+  Go / Mini в сбросе (MIDI_RESET_N 0, MIDI_CLK 0): ft2-clone в MIDI не играет.
+- Сборка 26120215 (-t 2), все ограничения выполнены: Go LUT 46 % / слайсов 68 %, Mini 55 % / 76 %, Mini G 55 % / 78 %.
+  Go и Mini на плате не проверялись. README (en, ru); `src/ft2.kg` в git (релиз).
+
 ## Предложение: фазы
 
 - **Ф1** — SoC на Mini G (основа — SoC ядра core-maximite: VexRiscv 75 МГц, mm_sdram, mm_sram, загрузчик,
