@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -34,8 +35,17 @@ size_t kg_heap_used(void) { return (size_t)(brk_ptr - __heap_start); }
 typedef struct { char name[56]; uint32_t addr, size; } ftab_t;
 #define FTAB ((const ftab_t *)FTAB_ADDR)
 #define NFD 8
-/* kind 1: a file of the table (f, pos); kind 2: a file of the SD card (h: kg_fs.c) */
-static struct { int kind; const ftab_t *f; uint32_t pos; int h; } fds[NFD];
+/* kind 1: a file of the table (f, pos); kind 2: a file of the SD card (h: kg_fs.c); kind 3: a file of the SD card
+   opened read only, through a window (Ф2, the loads): ft2-clone reads modules by many small freads and fseeks
+   (newlib: a buffer of 1 KB, refilled at any offset), which made FatFs read most sectors twice, one CMD17 each.
+   The window: WIN bytes at a sector boundary, filled by one f_read (FatFs reads the run of sectors by CMD18);
+   seeks only move pos; a read of whole sectors at a sector boundary goes straight into the caller's buffer.
+   kind 4: a file of the SD card opened write only (the saves): writes gathered in the window and given to FatFs
+   WIN at a time (kg_sd.c writes the runs by CMD25), flushed before a seek and at close. ft2-clone does not check
+   fclose: if any write of the file failed, close shows the message itself. */
+#define WIN 32768
+static struct { int kind; const ftab_t *f; uint32_t pos; int h; char *win; uint32_t wstart, wlen; int werr; } fds[NFD];
+int16_t okBox(int16_t type, const char *headline, const char *text, void (*cb)(void));   /* ft2_sysreqs.c */
 
 /* the sims (ISS, tb_rtl) put "KGFT" after the 64 entries of the table; on the board the SDRAM there is what
    it was: no files, the input of the board (kg_board.c) */
@@ -64,7 +74,13 @@ int _open(const char *path, int flags, int mode)
     if (kg_fs_on()) {
         int h = kg_fs_open(path, acc != O_WRONLY, acc != O_RDONLY, !!(flags & O_CREAT), !!(flags & O_TRUNC),
                            !!(flags & O_EXCL), !!(flags & O_APPEND));
-        if (h >= 0) { fds[i].kind = 2; fds[i].h = h; return i + 3; }
+        if (h >= 0) {
+            fds[i].kind = 2; fds[i].h = h;
+            if (acc == O_RDONLY && (fds[i].win = malloc(WIN))) { fds[i].kind = 3; fds[i].pos = 0; fds[i].wlen = 0; }
+            else if (acc == O_WRONLY && !(flags & O_APPEND) && (fds[i].win = malloc(WIN))) { fds[i].kind = 4; fds[i].wlen = 0; }
+            fds[i].werr = 0;
+            return i + 3;
+        }
         if (h != -ENOENT || acc != O_RDONLY) return fail(-h);
     }
     if (acc != O_RDONLY) return fail(EROFS);
@@ -73,12 +89,26 @@ int _open(const char *path, int flags, int mode)
     fds[i].kind = 1; fds[i].f = f; fds[i].pos = 0;
     return i + 3;
 }
+static int wflush(typeof(&fds[0]) d)   /* kind 4: the window to FatFs; 0 or -errno */
+{
+    if (d->kind != 4 || !d->wlen) return 0;
+    int r = kg_fs_write(d->h, d->win, (int)d->wlen);
+    int e = r < 0 ? r : r != (int)d->wlen ? -ENOSPC : 0;
+    d->wlen = 0;
+    if (e) d->werr = 1;
+    return e;
+}
 int _close(int fd)
 {
     if (fd < 3) return 0;
     typeof(&fds[0]) d = FD(fd);
     if (!d) return fail(EBADF);
-    int r = d->kind == 2 ? kg_fs_close(d->h) : 0;
+    int e = wflush(d);
+    int r = d->kind >= 2 ? kg_fs_close(d->h) : 0;
+    if (!r) r = e;
+    if (d->kind == 4 && (r || d->werr))
+        okBox(0, "System message", "Error writing the file to the SD card: the file is incomplete!", NULL);
+    if (d->kind >= 3) free(d->win);
     d->kind = 0;
     return r < 0 ? fail(-r) : 0;
 }
@@ -87,8 +117,25 @@ int _write(int fd, const char *buf, int len)
     if (fd == 1 || fd == 2) { for (int i = 0; i < len; i++) MMIO_UART = (uint8_t)buf[i]; return len; }
     typeof(&fds[0]) d = FD(fd);
     if (!d) return fail(EBADF);
-    if (d->kind != 2) return fail(EROFS);
+    if (d->kind == 4) {
+        int done = 0;
+        while (len > 0) {
+            if (!d->wlen && len >= WIN) {             /* big: straight to FatFs */
+                int r = kg_fs_write(d->h, buf, len);
+                if (r < 0 || r != len) { d->werr = 1; return done ? done : fail(r < 0 ? -r : ENOSPC); }
+                return done + len;
+            }
+            uint32_t n = WIN - d->wlen;
+            if (n > (uint32_t)len) n = (uint32_t)len;
+            memcpy(d->win + d->wlen, buf, n);
+            d->wlen += n; buf += n; len -= (int)n; done += (int)n;
+            if (d->wlen == WIN) { int e = wflush(d); if (e) return fail(-e); }
+        }
+        return done;
+    }
+    if (d->kind != 2) return fail(EBADF);
     int r = kg_fs_write(d->h, buf, len);
+    if (r < 0 || r != len) d->werr = 1;
     return r < 0 ? fail(-r) : r;
 }
 int _read(int fd, char *buf, int len)
@@ -96,6 +143,35 @@ int _read(int fd, char *buf, int len)
     typeof(&fds[0]) d = FD(fd);
     if (!d) return fail(EBADF);
     if (d->kind == 2) { int r = kg_fs_read(d->h, buf, len); return r < 0 ? fail(-r) : r; }
+    if (d->kind == 4) return fail(EBADF);
+    if (d->kind == 3) {
+        int done = 0;
+        while (len > 0) {
+            if (d->pos >= d->wstart && d->pos < d->wstart + d->wlen) {
+                uint32_t n = d->wstart + d->wlen - d->pos;
+                if (n > (uint32_t)len) n = (uint32_t)len;
+                memcpy(buf, d->win + (d->pos - d->wstart), n);
+                buf += n; len -= (int)n; done += (int)n; d->pos += n;
+                continue;
+            }
+            int direct = !(d->pos & 511) && len >= 4096;
+            uint32_t at = direct ? d->pos : d->pos & ~511u;
+            if (kg_fs_lseek(d->h, (int32_t)at, SEEK_SET) < 0) return done ? done : fail(EIO);
+            if (direct) {
+                int want = len & ~511;
+                int r = kg_fs_read(d->h, buf, want);
+                if (r < 0) return done ? done : fail(-r);
+                buf += r; len -= r; done += r; d->pos += (uint32_t)r;
+                if (r < want) break;                 /* the end of the file */
+                continue;
+            }
+            int r = kg_fs_read(d->h, d->win, WIN);
+            if (r < 0) { d->wlen = 0; return done ? done : fail(-r); }
+            d->wstart = at; d->wlen = (uint32_t)r;
+            if (d->pos >= at + (uint32_t)r) break;   /* at or past the end */
+        }
+        return done;
+    }
     const ftab_t *f = d->f;
     uint32_t pos = d->pos;
     if (pos >= f->size) return 0;
@@ -108,7 +184,18 @@ int _lseek(int fd, int off, int whence)
 {
     typeof(&fds[0]) d = FD(fd);
     if (!d) return fail(EBADF);
-    if (d->kind == 2) { int32_t r = kg_fs_lseek(d->h, off, whence); return r < 0 ? fail(-r) : r; }
+    if (d->kind == 4 && whence == SEEK_CUR && off == 0) {   /* ftell: no flush */
+        int32_t r = kg_fs_lseek(d->h, 0, SEEK_CUR);
+        return r < 0 ? fail(-r) : r + (int32_t)d->wlen;
+    }
+    if (d->kind == 4) { int e = wflush(d); if (e) return fail(-e); }
+    if (d->kind == 2 || d->kind == 4) { int32_t r = kg_fs_lseek(d->h, off, whence); return r < 0 ? fail(-r) : r; }
+    if (d->kind == 3) {
+        int32_t p = whence == SEEK_SET ? off : whence == SEEK_CUR ? (int32_t)d->pos + off : kg_fs_size(d->h) + off;
+        if (p < 0) return fail(EINVAL);
+        d->pos = (uint32_t)p;
+        return p;
+    }
     int32_t p = whence == SEEK_SET ? off : whence == SEEK_CUR ? (int32_t)d->pos + off : (int32_t)d->f->size + off;
     if (p < 0) return fail(EINVAL);
     d->pos = (uint32_t)p;
@@ -121,7 +208,8 @@ int _fstat(int fd, struct stat *st)
     typeof(&fds[0]) d = FD(fd);
     if (!d) return fail(EBADF);
     st->st_mode = S_IFREG | 0644;
-    st->st_size = d->kind == 2 ? kg_fs_size(d->h) : (off_t)d->f->size;
+    wflush(d);
+    st->st_size = d->kind >= 2 ? kg_fs_size(d->h) : (off_t)d->f->size;
     return 0;
 }
 int _stat(const char *path, struct stat *st)

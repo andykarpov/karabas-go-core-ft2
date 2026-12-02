@@ -4,7 +4,8 @@
 // addresses, OCR CCS = 1.
 // Commands: CMD0, CMD8, CMD59 (CRC on / off), CMD55 + ACMD41 (idle once, then ready), CMD58, CMD16, CMD17,
 // CMD18 + CMD12 (a stuff byte of data, then R1, then a busy), CMD24 (a byte at least before the token; data
-// response, a busy of a random length), CMD13 (R2).
+// response, a busy of a random length), CMD25 (token 0xFC a block, each answered and busy; 0xFD stop, a byte,
+// a busy), CMD13 (R2).
 // Strict: with CRC on, a command with a bad CRC7 gets R1 "CRC error" (bit 3), a block with a bad CRC16 the data
 // response "CRC error" (not written); CMD0 / CMD8 are always checked. Protocol slips are counted in `errors`
 // (a token right after R1, a command while busy, data or commands while not ready).
@@ -29,7 +30,8 @@ struct SdCard {
     bool app = false, ready = false, crc_on = false;
     int acmd41 = 0;
     bool multi = false; uint32_t mlba = 0;
-    int wstate = 0;                         // CMD24: 1 waiting for the token, 2 taking the data
+    int wstate = 0;                         // CMD24 / CMD25: 1 waiting for the token, 2 taking the data
+    bool wmulti = false;                    // CMD25: 0xFC a block, 0xFD the stop token
     int wgap = 0;                           // bytes since R1 of CMD24 (NWR >= 1 after the R1 byte)
     uint32_t wlba = 0; int wn = 0; uint8_t wbuf[514];
     int busy = 0;                           // bytes of a write busy still to send
@@ -127,7 +129,8 @@ struct SdCard {
             r1(0x00);
             for (int i = (int)(rand32() % 4); i > 0; i--) out.push_back(0x00);   // busy
             break;
-        case 24: r1(0x00); wstate = 1; wlba = arg; wgap = -2; break;
+        case 24: r1(0x00); wstate = 1; wmulti = false; wlba = arg; wgap = -2; break;
+        case 25: r1(0x00); wstate = 1; wmulti = true; wlba = arg; wgap = -2; break;
         default: r1(0x04 | idle); break;                   // illegal command
         }
     }
@@ -142,11 +145,20 @@ struct SdCard {
         if (!present || !cs) return;
         if (wstate == 1) {
             wgap++;                                        // -2, -1: the bytes of R1 (NCR, R1)
-            if (in == 0xFE) { if (wgap < 2) errors++; wstate = 2; wn = 0; }   // R1, then a byte at least
+            if (in == 0xFE || in == 0xFC) {                    // R1, then a byte at least
+                if (wgap < 2) errors++;
+                if ((in == 0xFC) != wmulti) errors++;              // the token of the other command
+                wstate = 2; wn = 0;
+            } else if (in == 0xFD && wmulti) {                 // stop: a byte, then a busy
+                wmulti = false; wstate = 0;
+                out.clear(); out.push_back(0xFF);
+                for (int i = 1 + (int)(rand32() % 40); i > 0; i--) out.push_back(0x00);
+            }
         } else if (wstate == 2) {
             wbuf[wn++] = in;
             if (wn == 514) {
-                wstate = 0;
+                wstate = wmulti ? 1 : 0;
+                wgap = 100;                                        // the next token: after the busy
                 wr_n++;
                 uint16_t c = (uint16_t)(wbuf[512] << 8 | wbuf[513]);
                 bool bad = crc_on && c != crc16(wbuf, 512);
@@ -158,6 +170,7 @@ struct SdCard {
                     if (wlba < sectors()) for (int i = 0; i < 512; i++) img[(size_t)wlba * 512 + i] = wbuf[i];
                     else errors++;
                     writes++;
+                    if (wmulti) wlba++;
                     out.push_back(0x05);
                 }
                 for (int i = 1 + (int)(rand32() % 40); i > 0; i--) out.push_back(0x00);   // busy

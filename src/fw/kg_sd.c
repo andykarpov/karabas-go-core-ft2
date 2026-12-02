@@ -32,8 +32,9 @@ void spi_fill(uint8_t b, int n) { while (n-- > 0) spi_xfer(b); }
      its CRC16: a block damaged on the wire is refused with "CRC error" instead of written); every block read is
      checked against its CRC16 and read again on a mismatch. Unchecked reads were the danger: a FAT or directory
      sector misread at 12.5 MHz and later written back by FatFs damages the volume.
-   - A block written is checked by CMD13 (status) and read back and compared; a failure is retried, then the
-     writes stop (sd_wp) until the next init.
+   - Writes: a run of up to 32 blocks by CMD25 (one busy of the card for the run), then CMD13 (status), the run
+     read back and compared; anything wrong: the run again block by block (CMD24, status, read back, 3 retries a
+     block), then the writes stop (sd_wp) until the next init.
    - Writes only if the card checks CRCs: CMD59 accepted and a command with a wrong CRC7 refused (sd_init);
      else the volume is write protected. SDSC cards (byte addressing, never in the model): read only too.
    - Timeouts by the microsecond counter: the data token 100 ms, the busy of a write 500 ms (SD spec 250 ms). */
@@ -102,10 +103,21 @@ static int block_read(uint8_t *buf) {
     if (v != 0xFF) return 2;
     if (now_us() - t0 > 100000u) return 3;
   }
-  spi_recv(buf, 512);
-  uint16_t c = (uint16_t)(spi_xfer(0xFF) << 8);
-  c |= spi_xfer(0xFF);
-  return c == crc16(buf, 512) ? 0 : 4;
+  // pipelined (Ф2, the loads): the next byte is started as soon as one is in, and its CRC is done while the
+  // next one shifts (spi_master holds the byte read until the next write)
+  uint16_t c = 0;
+  R_SPI_DATA = 0xFF;
+  for (int i = 0; i < 512; i++) {
+    while (R_SPI_DATA & 0x100) ;
+    uint8_t b = (uint8_t)R_SPI_DATA;
+    R_SPI_DATA = 0xFF;
+    buf[i] = b;
+    c = (uint16_t)((c << 8) ^ crc16_tab[(c >> 8) ^ b]);
+  }
+  while (R_SPI_DATA & 0x100) ;
+  uint16_t got = (uint16_t)((R_SPI_DATA & 0xFF) << 8);
+  got |= spi_xfer(0xFF);
+  return got == c ? 0 : 4;
 }
 
 int sd_is_hc(void) { return hc; }
@@ -190,7 +202,7 @@ int sd_init(void) {
   }
   wp = !crc_on || !hc;            // SDSC (byte addresses, <= 2 GB): never modelled, read only
 
-  spi_div(2);                     // 12.5 MHz
+  spi_div(1);                     // 18.75 MHz (Ф2; SD default speed: up to 25 MHz; DIV 0 = 37.5 too fast)
   spi_cs(0xF);
   spi_fill(0xFF, 2);
   return 0;
@@ -235,6 +247,7 @@ int sd_read(uint32_t lba, uint8_t *buf, uint32_t count) {
     int rc = read_run(lba, buf, count, &done);
     lba += done; buf += done * 512; count -= done;
     if (!rc) continue;
+    if (done) tries = 0;                 // progress: the retries count for the block that failed
     if (++tries > TRIES) return rc;
     n_retry++;
   }
@@ -248,7 +261,10 @@ static int write_one(uint32_t lba, const uint8_t *buf) {
   if (r) { SD_RELEASE(); return 30; }
   spi_xfer(0xFF);                    // NWR: a byte at least before the token
   spi_xfer(0xFE);
-  spi_send(buf, 512);
+  for (int i = 0; i < 512; i++) {      // pipelined: the next byte goes as soon as the SPI is free
+    while (R_SPI_DATA & 0x100) ;
+    R_SPI_DATA = buf[i];
+  }
   uint16_t c = crc16(buf, 512);
   spi_xfer((uint8_t)(c >> 8));
   spi_xfer((uint8_t)c);
@@ -267,19 +283,69 @@ static int write_one(uint32_t lba, const uint8_t *buf) {
   return (r || s) ? 34 : 0;
 }
 
-int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count) {
-  static uint8_t check[512];
-  if (wp) return 40;
-  for (uint32_t b = 0; b < count; b++, lba++, buf += 512) {
-    int rc = 0;
-    for (int t = 0; t <= TRIES; t++) {
-      if (t) n_retry++;
-      rc = write_one(lba, buf);
-      if (!rc) rc = sd_read(lba, check, 1);
-      if (!rc && memcmp(check, buf, 512)) rc = 35;   // read back: not what was written
-      if (!rc) break;
+// a run of blocks by CMD25 (WRITE_MULTIPLE_BLOCK; Ф2: one busy of the card instead of one a block):
+// 0 written (every block accepted, the stop token, status clean), else the failure
+static int write_run(uint32_t lba, const uint8_t *buf, uint32_t count) {
+  SD_CS;
+  uint8_t r = cmd(25, baddr(lba));
+  if (r) { SD_RELEASE(); return 50; }
+  spi_xfer(0xFF);                    // NWR
+  int rc = 0;
+  for (uint32_t b = 0; b < count && !rc; b++, buf += 512) {
+    spi_xfer(0xFC);                  // the data token of CMD25
+    for (int i = 0; i < 512; i++) {
+      while (R_SPI_DATA & 0x100) ;
+      R_SPI_DATA = buf[i];
     }
-    if (rc) { wp = 1; return rc; }
+    uint16_t c = crc16(buf, 512);
+    spi_xfer((uint8_t)(c >> 8));
+    spi_xfer((uint8_t)c);
+    uint8_t d = 0xFF;
+    for (int i = 0; i < 8 && (d & 0x11) != 0x01; i++) d = spi_xfer(0xFF);
+    rc = (d & 0x1F) == 0x05 ? 0 : (d & 0x1F) == 0x0B ? 51 : 52;
+    uint32_t t0 = now_us();
+    while (spi_xfer(0xFF) != 0xFF)
+      if (now_us() - t0 > 500000u) { rc = 53; break; }
+  }
+  spi_xfer(0xFD);                    // the stop token (after an error too), a byte, then the busy
+  spi_xfer(0xFF);
+  uint32_t t0 = now_us();
+  while (spi_xfer(0xFF) != 0xFF)
+    if (now_us() - t0 > 500000u) { SD_RELEASE(); return 54; }
+  SD_RELEASE();
+  SD_CS;
+  r = cmd(13, 0);
+  uint8_t st = spi_xfer(0xFF);
+  SD_RELEASE();
+  if (!rc && (r || st)) rc = 55;
+  return rc;
+}
+
+#define RUN 32                       // blocks a run (the read back buffer: 16 KB)
+int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count) {
+  static uint8_t check[RUN * 512];
+  if (wp) return 40;
+  while (count) {
+    uint32_t n = count < RUN ? count : RUN;
+    // a run by CMD25, read back by CMD18 and compared; anything wrong: the run again block by block
+    int rc = n > 1 ? write_run(lba, buf, n) : 1;
+    if (!rc) rc = sd_read(lba, check, n);
+    if (!rc && memcmp(check, buf, n * 512)) rc = 56;
+    if (rc) {
+      if (n > 1) n_retry++;
+      for (uint32_t b = 0; b < n; b++) {
+        int rb = 0;
+        for (int t = 0; t <= TRIES; t++) {
+          if (t) n_retry++;
+          rb = write_one(lba + b, buf + b * 512);
+          if (!rb) rb = sd_read(lba + b, check, 1);
+          if (!rb && memcmp(check, buf + b * 512, 512)) rb = 35;   // read back: not what was written
+          if (!rb) break;
+        }
+        if (rb) { wp = 1; return rb; }
+      }
+    }
+    lba += n; buf += n * 512; count -= n;
   }
   return 0;
 }

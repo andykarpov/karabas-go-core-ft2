@@ -134,7 +134,8 @@ int main(int argc, char **argv) {
     uint64_t frames_waited = 0;
     uint64_t misal = 0;                      // misaligned accesses (the trap of kg_trap.c on the board)
     const double MISAL_CYCLES = 250;         // its cost: 64 register saves / loads + decode + byte accesses
-    double spi_cyc = 0;                      // SPI bytes (the CPU polls the busy bit)
+    double spi_cyc = 0;                      // SPI: the cycles the CPU waited for a byte (polling the busy bit)
+    double spi_done = 0; uint64_t spi_lost = 0;                     // when the byte in flight is done (now_cycles): work meanwhile is free
     uint32_t spi_rd = 0xff, spi_cs = 15, spi_div = 2;
     double wstall = 0;                       // write FIFO: stall cycles; done times of the stores in it (a ring)
     std::vector<double> wq(wfifo ? wfifo : 1, 0.0); uint32_t wq_head = 0; double wq_last = 0;
@@ -174,7 +175,7 @@ int main(int argc, char **argv) {
             case 0x44: return us_hi_latch;
             case 0x14: return 0xffffffffu;
             case 0x2c: return (uint32_t)frames_waited;
-            case 0x60: return spi_rd;
+            case 0x60: { double t = now_cycles(); if (t < spi_done) spi_cyc += spi_done - t; return spi_rd; }
             case 0x64: return spi_cs;
             case 0x68: return spi_div;
             }
@@ -197,7 +198,11 @@ int main(int argc, char **argv) {
             else if (o == 0x04) print_mark(v);
             else if (o == 0x08) { exit_code = (int)v; done = true; }
             else if (o == 0x48) tot.idle += (double)v * mhz;
-            else if (o == 0x60) { spi_rd = sd.xfer((uint8_t)v); spi_cyc += 16.0 * (spi_div + 1); }
+            else if (o == 0x60) {
+                // spi_master ignores a write while busy: the firmware must poll first (counted, the byte lost)
+                if (now_cycles() < spi_done) spi_lost++;
+                else { spi_rd = sd.xfer((uint8_t)v); spi_done = now_cycles() + 16.0 * (spi_div + 1) + 2; }
+            }
             else if (o == 0x64) { spi_cs = v & 15; sd.select(!(spi_cs & 1)); }
             else if (o == 0x68) spi_div = v & 0xffff;
             else if (o == 0x30) { pg_w = v >> 31; pg_thr = v & 0x3ffffcu; }
@@ -337,7 +342,7 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
     if (prof) fclose(prof);
-    if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi %.1f ms\n", spi_cyc / (mhz * 1000.0)); }
+    if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi wait %.1f ms, bytes lost (written while busy) %llu\n", spi_cyc / (mhz * 1000.0), (unsigned long long)spi_lost); }
     if (sd.present && sd_out && !sd.save(sd_out)) return 2;
     fprintf(stderr, "END misaligned %llu instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
            (unsigned long long)misal, (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",

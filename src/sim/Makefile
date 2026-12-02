@@ -1,5 +1,5 @@
 # the Ф0 ISS (see iss.cpp)
-iss: iss.cpp
+iss: iss.cpp sdcard.h
 	g++ -O2 -o $@ $<
 
 # Ф1: the SoC RTL (ft2_tb = ft2_soc + ft2_video) on the pin models of the SDRAM / SRAM: obj_rtl/tb_rtl
