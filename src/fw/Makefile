@@ -15,7 +15,7 @@ V       ?= host
 NANO    ?= 0
 
 UP_C    := $(shell cd $(UP) && find . -name '*.c' -not -path './rtmidi/*' -not -path '*bin2h*' -not -path './helpdata/*' | sed 's|^\./||' | sort)
-KG_C    := kgsdl.c kg_drv.c kg_scen.c kg_pat.c
+KG_C    := kgsdl.c kg_drv.c kg_scen.c kg_pat.c kg_midi.c
 INC     := -Isdl -Icompat -I$(FS) -I. -include compat/kg_port.h
 WARN    := -w -Wno-incompatible-pointer-types
 
@@ -36,7 +36,8 @@ endif
 OD      := $(BUILD)/$(V)/obj
 UP_O    := $(addprefix $(OD)/up/,$(UP_C:.c=.o))
 KG_O    := $(addprefix $(OD)/kg/,$(KG_C:.c=.o) $(PLAT_C:.c=.o))
-CFLAGS   = $(OPT) -g $(WARN) $(INC) $(VFLAGS)
+MIDI    ?= -DHAS_MIDI   # MIDI in (kg_midi.c): in every object, it changes structs (MIDI= : without, a check)
+CFLAGS   = $(OPT) -g $(WARN) $(INC) $(VFLAGS) $(MIDI)
 
 all:
 	@echo "make host | ref | rv32"
@@ -47,11 +48,15 @@ host ref rv32: $(FS)/.stamp
 $(FS)/.stamp: ../tools/prep.py $(shell find $(UP) -name '*.[ch]' -not -name '* *' -not -path '* *')
 	python3 ../tools/prep.py $(UP) $(FS) && touch $@
 
+# the flags of the last build of this variant: the objects are rebuilt when they change (a -D changes structs)
+FLAGS_F := $(OD)/.flags
+$(shell mkdir -p $(OD); echo '$(CC) $(CFLAGS)' | cmp -s - $(FLAGS_F) || echo '$(CC) $(CFLAGS)' > $(FLAGS_F))
+
 $(OD)/up/ft2_main.o: VFLAGS += -Dmain=ft2_main
-$(OD)/up/%.o: $(FS)/%.c $(FS)/.stamp compat/kg_port.h
+$(OD)/up/%.o: $(FS)/%.c $(FS)/.stamp compat/kg_port.h $(FLAGS_F)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
-$(OD)/kg/%.o: %.c *.h compat/*.h sdl/SDL2/*.h fatfs/*.h
+$(OD)/kg/%.o: %.c *.h compat/*.h compat/rtmidi/*.h sdl/SDL2/*.h fatfs/*.h $(FLAGS_F)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 

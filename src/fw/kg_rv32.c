@@ -67,3 +67,10 @@ void kg_exit(int code) { fflush(stdout); MMIO_EXIT = (uint32_t)code; for (;;) ; 
 
 int ft2_main(int argc, char *argv[]);
 int main(int argc, char *argv[]) { return ft2_main(argc, argv); }
+
+/* the USB MIDI keyboard (ft2_soc MIDI_IN: the FIFO of kg_mcu2 PORT 2; the ISS: none) */
+int kg_midi_in(void)
+{
+    const uint32_t v = MMIO_MIDI_IN;
+    return v == 0xffffffffu ? -1 : (int)(v & 0xffu);
+}

@@ -36,3 +36,8 @@ void kg_busy_close(int id);
 void kg_busy_hide(void);
 /* the audio driver (kg_drv.c): run the replayer ticks that are due by now */
 void kg_audio_poll(void);
+/* MIDI input (kg_midi.c): the next byte of the USB MIDI keyboard or -1 (rv32: MMIO_MIDI_IN; host: none);
+   the bytes to ft2-clone's MIDI callback each frame; the bench scenario's bytes */
+int kg_midi_in(void);
+void kg_midi_poll(void);
+void kg_midi_inject(uint8_t b);

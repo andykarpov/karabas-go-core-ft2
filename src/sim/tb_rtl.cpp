@@ -16,6 +16,8 @@
 // usage: tb_rtl ft2.bin [--file name=path ...] [--max Mcycles] [--frames N] [--shot f.ppm] [--sram f.bin]
 //        [--mouse ...] [--key ...] [--board] [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // --sd img: the SD2 card (sdcard.h, the same model as the ISS) at the SPI pins of the SoC.
+// --midi "90,3c,64@frame ...": MIDI bytes (hex) from the frame on, as kg_mcu2 PORT 2 gives them (a byte per 64
+// clocks while midi_in_ready).
 // --wav f: the samples of the voice engine (Ф3: pcm_l / pcm_r at each toggle of pcm_t), 16-bit stereo 48 kHz.
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +46,7 @@ int main(int argc, char **argv) {
     uint32_t last_iadr[16] = { 0 }; int li = 0;
     struct Ms { int dx, dy, b, at; }; std::vector<Ms> mouse;
     struct Key { int code, at; }; std::vector<Key> keys;
+    struct Midi { std::vector<uint8_t> b; int at; }; std::vector<Midi> midis; std::vector<uint8_t> midi_q; size_t midi_n = 0;
     std::vector<std::pair<std::string, std::string>> files;
     bool board = false;
     SdCard sdc; SdPins sdp; sdp.sd = &sdc;
@@ -59,6 +62,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames")) stop_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_cycles = strtoull(argv[++i], 0, 10) * 1000000ull;
         else if (!strcmp(argv[i], "--shot")) shot = argv[++i];
+        else if (!strcmp(argv[i], "--midi")) {
+            char *e = argv[++i];
+            while (*e) {
+                Midi m; unsigned v; int n;
+                while (sscanf(e, "%x%n", &v, &n) == 1) { m.b.push_back((uint8_t)v); e += n; if (*e == ',') e++; else break; }
+                if (*e != '@' || sscanf(e + 1, "%d%n", &m.at, &n) != 1) { fprintf(stderr, "--midi: bytes@frame\n"); return 2; }
+                e += 1 + n; while (*e == ' ') e++;
+                midis.push_back(m);
+            }
+        }
         else if (!strcmp(argv[i], "--wav")) { wav = fopen(argv[++i], "wb"); if (wav) { uint8_t z[44] = { 0 }; fwrite(z, 1, 44, wav); } }
         else if (!strcmp(argv[i], "--sram")) sram_path = argv[++i];
         else if (!strcmp(argv[i], "--fb")) fb_pix = strtoul(argv[++i], 0, 0);
@@ -120,9 +133,11 @@ int main(int argc, char **argv) {
         t->sdr_dq_i = 0xdead;
         for (auto &r : rd) if (cyc == (uint64_t)r.at + 2) { uint16_t v; memcpy(&v, &sdram[r.addr * 2], 2); t->sdr_dq_i = v; }
         // input at the start of a frame (once each)
-        t->kbd_wr = 0; t->ms_wr = 0;
+        t->kbd_wr = 0; t->ms_wr = 0; t->midi_in_wr = 0;
+        if (midi_n < midi_q.size() && (cyc & 63) == 0 && t->midi_in_ready) { t->midi_in_data = midi_q[midi_n++]; t->midi_in_wr = 1; }
         if (frame_new) {
             frame_new = false;
+            for (auto &m : midis) if (m.at == frames) midi_q.insert(midi_q.end(), m.b.begin(), m.b.end());
             for (auto &m : mouse) if (m.at == frames) { t->ms_x = (uint8_t)m.dx; t->ms_y = (uint8_t)m.dy; t->ms_z = 0; t->ms_b = (uint8_t)m.b; t->ms_wr = 1; }
             for (auto &k : keys) {
                 if (k.at == frames) { t->kbd = (uint64_t)k.code << 16; t->kbd_wr = 1; }

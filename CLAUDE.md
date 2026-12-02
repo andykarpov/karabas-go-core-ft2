@@ -13,7 +13,7 @@ ft2-clone (8bitbubsy) on a VexRiscv SoC, the sound by an RTL voice engine. Docs,
 - `upstream/ft2-clone`: submodule (BSD-3; its graphics are CC BY-NC-SA 4.0). Never edited: `src/tools/prep.py`
   copies `src/` into `build/ft2src` and applies the karabas edits (each must match exactly once, or prep fails).
 - `src/fw/`: the port. `sdl/SDL2/*.h` + `kgsdl.c` = the SDL2 subset ft2-clone uses; `kg_plat.h` = the platform
-  (host `kg_host.c`, ISS `kg_rv32.c` + `syscalls.c` + `crt0.S` + `link.ld`); `kg_pat.c` = the pattern editor in the hidden SRAM page (no flicker); `kg_scope_fx.h` = the scope macros in fixed point (after the original header); `kg_busy.c` = the progress window of long file operations; `kg_drv.c` = the replayer tick in the
+  (host `kg_host.c`, ISS `kg_rv32.c` + `syscalls.c` + `crt0.S` + `link.ld`); `kg_pat.c` = the pattern editor in the hidden SRAM page (no flicker); `kg_scope_fx.h` = the scope macros in fixed point (after the original header); `kg_busy.c` = the progress window of long file operations; `kg_midi.c` + `compat/rtmidi/rtmidi_c.h` = the rtmidi of ft2-clone (HAS_MIDI): the USB MIDI keyboard (MIDI_IN of the SoC), `src/sim/test_midi.sh`; `kg_drv.c` = the replayer tick in the
   interrupt of the voice engine (Ф3: one tick ahead, COMMIT) and `updateVoices` -> its registers (`kg_vmix.h`); `kg_vmodel.c` = the C model of
   the voice engine, bit exact to the RTL (host, ISS and the RTL bench; WAV + SDRAM read statistics); `kg_scen.c` = the bench scenario (frame hook);
   `compat/kg_port.h` is included in front of every ft2-clone file. Files: `syscalls.c` -> the FAT of the SD2 card

@@ -191,6 +191,25 @@ static void command(char *line)
         config.interpolation = (uint8_t)n;
         audioSetInterpolationType((uint8_t)n);
     }
+    else if (!strcmp(a, "midi"))   /* the rest of the line: MIDI bytes in hex (the USB keyboard), e.g. midi 90 3c 64 */
+    {
+        const char *p = line + 4;
+        unsigned v; int k;
+        while (sscanf(p, "%x%n", &v, &k) == 1) { kg_midi_inject((uint8_t)v); p += k; }
+    }
+    else if (!strcmp(a, "notes") && sscanf(line, "%*s %d", &n) == 1)   /* rows 0..n-1: the first note of each (/ch if not 0) */
+    {
+        printf("notes:");
+        const note_t *p = pattern[editor.editPattern];
+        for (int r = 0; r < n && r < patternNumRows[editor.editPattern]; r++)
+        {
+            int c = 0;
+            while (p && c < song.numChannels - 1 && p[r * MAX_CHANNELS + c].note == 0) c++;
+            const int v = p ? p[r * MAX_CHANNELS + c].note : 0;
+            if (v && c) printf(" %d/%d", v, c); else printf(" %d", v);
+        }
+        printf("\n");
+    }
     else if (!strcmp(a, "mem")) printf("mem: heap %u KB\n", (unsigned)(kg_heap_used() / 1024));
     else if (!strcmp(a, "mark") && sscanf(line, "%*s %d", &n) == 1) kg_mark((uint32_t)n);
     else if (!strcmp(a, "shot") && sscanf(line, "%*s %63s", b) == 1) kg_shot(b);
@@ -202,6 +221,7 @@ void kg_frame_hook(void)
 {
     frame++;
     kg_audio_poll();
+    kg_midi_poll();
     kg_scopes_poll();
     kg_wfail_poll();
 

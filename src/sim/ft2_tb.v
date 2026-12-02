@@ -14,6 +14,9 @@ module ft2_tb (
 	input wire [7:0] ms_z,
 	input wire [7:0] ms_b,
 	input wire ms_wr,
+	input wire [7:0] midi_in_data,          // Ф4: the bytes of the USB MIDI keyboard (kg_mcu2 PORT 2)
+	input wire midi_in_wr,
+	output wire midi_in_ready,
 	output wire [7:0] con_out_data,
 	output wire con_out_wr,
 	output wire [8:0] dbg_exit,
@@ -81,6 +84,7 @@ ft2_soc #(.SDRAM_INIT_CLOCKS(15'd100)) soc (
 	.ld_kind(2'd0), .ld_active(1'b0), .ld_addr(32'd0), .ld_data(8'd0), .ld_wr(1'b0), .ld_ready(),
 	.kbd(kbd), .kbd_wr(kbd_wr), .ms_x(ms_x), .ms_y(ms_y), .ms_z(ms_z), .ms_b(ms_b), .ms_wr(ms_wr), .sw(32'd0),
 	.con_in_data(8'd0), .con_in_wr(1'b0), .con_in_ready(),
+	.midi_in_data(midi_in_data), .midi_in_wr(midi_in_wr), .midi_in_ready(midi_in_ready),
 	.con_out_data(con_out_data), .con_out_wr(con_out_wr), .con_out_full(1'b0),
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),

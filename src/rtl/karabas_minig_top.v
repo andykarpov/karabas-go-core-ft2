@@ -200,7 +200,7 @@ wire [3:0] osd_py;
 wire [5:0] osd_pw;
 wire [31:0] port_out_data;
 wire [3:0] port_out_wr, port_in_full;
-wire con_in_ready, con_out_wr;
+wire con_in_ready, con_out_wr, midi_in_ready;
 wire [7:0] con_out_data;
 wire [23:0] matrix_cmd;
 wire matrix_cmd_wr;
@@ -208,11 +208,11 @@ wire matrix_cmd_wr;
 kg_mcu2 #(
 	.SW_N(1),
 	.CS_FILTER(3),
-	.CAPS(16'h0010),     // bit 4: the core drives LD_READY
+	.CAPS(16'h0210),     // bit 4: the core drives LD_READY, bit 9: MIDI IN (the USB MIDI keyboard on PORT 2)
 	.ENABLE_OSD(1),
 	.ENABLE_IMG(0),
 	.ENABLE_RTC(0),
-	.ENABLE_PORTS(4'b0001), // port 0: the USB serial = the console
+	.ENABLE_PORTS(4'b0101), // port 0: the USB serial = the console, port 2: MIDI IN (ft2-clone's MIDI input)
 	.PORT_IN_AW(8),      // 256 bytes to the host (a LIST goes out at the CPU's pace)
 	.ENABLE_AUX(1),      // MATRIX_CMD: the audio peaks; DEBUG_*: the state of the core
 	.ENABLE_FT(1),
@@ -252,7 +252,7 @@ kg_mcu2 #(
 	.FDD_CHNG_WR(), .FDD_CHNG(),
 	.BK_MOUNT(), .BK_FLUSHED(1'b0), .BK_SLOT(3'd0), .BK_SIZE(), .BK_KIND(8'd0), .BK_RESULT(8'd0),
 	.FDD_CHNG_REQ(1'b0), .FDD_CHNG_DS(2'd0), .IMG_ACTIVE(),
-	.PORT_OUT_DATA(port_out_data), .PORT_OUT_WR(port_out_wr), .PORT_OUT_READY({ 3'b111, con_in_ready }),
+	.PORT_OUT_DATA(port_out_data), .PORT_OUT_WR(port_out_wr), .PORT_OUT_READY({ 1'b1, midi_in_ready, 1'b1, con_in_ready }),
 	.PORT_IN_DATA({ 24'd0, con_out_data }), .PORT_IN_WR({ 3'd0, con_out_wr }),
 	.PORT_CFG(128'd0), .PORT_IN_FULL(port_in_full), .PORT_STAT(), .PORT_STAT_WR(),
 	.RTC_A(8'd0), .RTC_DI(8'd0), .RTC_CS(1'b0), .RTC_WR_N(1'b1), .MATRIX_CMD(matrix_cmd), .MATRIX_CMD_WR(matrix_cmd_wr),
@@ -308,6 +308,7 @@ ft2_soc soc (
 	.ld_kind(ld_kind), .ld_active(ld_active), .ld_addr(ld_addr), .ld_data(ld_data), .ld_wr(ld_wr), .ld_ready(ld_ready),
 	.kbd(kbd), .kbd_wr(kbd_wr), .ms_x(ms_x), .ms_y(ms_y), .ms_z(ms_z), .ms_b(ms_b), .ms_wr(ms_wr), .sw({ 24'd0, sw }),
 	.con_in_data(port_out_data[7:0]), .con_in_wr(port_out_wr[0]), .con_in_ready(con_in_ready),
+	.midi_in_data(port_out_data[23:16]), .midi_in_wr(port_out_wr[2]), .midi_in_ready(midi_in_ready),
 	.con_out_data(con_out_data), .con_out_wr(con_out_wr), .con_out_full(port_in_full[0]),
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
