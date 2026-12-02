@@ -8,16 +8,19 @@ usage: prep.py <upstream src dir> <out dir>
 import os, shutil, sys
 
 EDITS = {
-    # the frame hook: scenario / input, the replayer ticks, the scopes (no threads on the board)
     "ft2_main.c": [
         # no float mixer on the board: the sinc tables (~500 M instructions of soft double at start) are not built
         ("if (!setupExecutablePath() || !loadBMPs() || !setupWindowedSincTables())",
          "if (!setupExecutablePath() || !loadBMPs()) // karabas: no setupWindowedSincTables (the RTL mixer interpolates)"),
-        ("\t\tbeginFPSCounter();\n\t\thandleThreadEvents();",
-         "\t\tbeginFPSCounter();\n\t\tkg_frame_hook(); // karabas:\n\t\thandleThreadEvents();"),
     ],
-    # the frame buffer lives where the video hardware reads it
+    # the frame hook (scenario / board input, the replayer ticks, the scopes: no threads on the board), and the
+    # frame buffer where the video hardware reads it
     "ft2_video.c": [
+        # the hook once per shown frame: at the end of flipFrame, so the modal loops (okBox, inputBox, quitBox,
+        # sample editor ranges) get it too, not only the main loop (else a dialog on the board takes no keys /
+        # mouse and the replayer stops)
+        ("\teditor.framesPassed++;\n",
+         "\tkg_frame_hook(); // karabas:\n\teditor.framesPassed++;\n"),
         ("video.frameBuffer = (uint32_t *)malloc(SCREEN_W * SCREEN_H * sizeof (uint32_t));",
          "video.frameBuffer = kg_fb_alloc(SCREEN_W * SCREEN_H * sizeof (uint32_t)); // karabas:"),
     ],
