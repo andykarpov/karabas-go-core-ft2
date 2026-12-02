@@ -18,4 +18,7 @@ int kg_usleep(useconds_t us);
 #include <stddef.h>
 void kg_frame_hook(void);
 uint32_t *kg_fb_alloc(size_t bytes);
+void kg_pat_begin(void);                /* kg_pat.c: writePattern into a shadow, then one copy */
+void kg_pat_end(void);
+void kg_pat_raise(int y0);              /* the paged area starts lower (leaving the extended pattern editor) */
 void kg_stop_voice(int32_t i);   /* kg_drv.c: stop channel i and its fade-out voice at once */

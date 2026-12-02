@@ -23,6 +23,15 @@ EDITS = {
          "\tkg_frame_hook(); // karabas:\n\teditor.framesPassed++;\n"),
         ("video.frameBuffer = (uint32_t *)malloc(SCREEN_W * SCREEN_H * sizeof (uint32_t));",
          "video.frameBuffer = kg_fb_alloc(SCREEN_W * SCREEN_H * sizeof (uint32_t)); // karabas:"),
+        # the pattern editor drawn into a shadow in the SDRAM and copied in one pass (kg_pat.c: no flicker)
+        ("\t\tif (ui.patternEditorShown)\n\t\t\twritePattern(editor.row, editor.editPattern);\n",
+         "\t\tif (ui.patternEditorShown)\n\t\t{ // karabas: kg_pat.c\n\t\t\tkg_pat_begin();\n"
+         "\t\t\twritePattern(editor.row, editor.editPattern);\n\t\t\tkg_pat_end();\n\t\t}\n"),
+    ],
+    # leaving the extended pattern editor: the paged area of kg_pat.c shrinks before the top screens are drawn
+    "ft2_pattern_ed.c": [
+        ("void exitPatternEditorExtended(void)\n{\n",
+         "void exitPatternEditorExtended(void)\n{\n\tkg_pat_raise(173); // karabas: kg_pat.c\n"),
     ],
     # the scopes are updated from the frame hook (kg_scopes_poll) instead of their own 64 Hz thread
     "scopes/ft2_scopes.c": [

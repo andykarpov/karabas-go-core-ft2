@@ -22,6 +22,8 @@
 #define MMIO_FRAME    MMIO_REG(0x50) /* W: wait for the end of the next picture (ISS: + frame statistics) */
 #define MMIO_VBASE    MMIO_REG(0x54) /* W: the picture in the SRAM (halfword address) */
 #define MMIO_CURSOR   MMIO_REG(0x58) /* W: bit 31 shown, 26..16 y, 10..0 x (signed, the top left) */
+#define MMIO_PAGE_W   MMIO_REG(0x30) /* W: bit 31 the SRAM page of the CPU accesses to the window from byte address bits 21..2 */
+#define MMIO_PAGE_V   MMIO_REG(0x34) /* W: bit 31 the SRAM page the video shows from row bits 8..0 (kg_pat.c) */
 #define MMIO_SPI_DATA MMIO_REG(0x60) /* W: a byte to send (starts it); R: bit 8 busy, 7..0 the byte received */
 #define MMIO_SPI_CS   MMIO_REG(0x64) /* W/R: chip selects, active low (bit 0 = the SD2 card) */
 #define MMIO_SPI_DIV  MMIO_REG(0x68) /* W/R: the half period of SCK in clocks (75 MHz / (2 * (DIV + 1))) */

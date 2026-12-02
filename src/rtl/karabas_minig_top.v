@@ -287,7 +287,8 @@ wire vid_req, vid_we, vid_busy, cpu_run;
 wire [20:0] vid_adr, vbase;
 wire [8:0] vid_len, vid_wa;
 wire [15:0] vid_wd;
-wire pal_we, cur_we, cur_on, frame_t;
+wire pal_we, cur_we, cur_on, frame_t, vpage;
+wire [8:0] vpage_row;
 wire [7:0] pal_a;
 wire [23:0] pal_d;
 wire [5:0] cur_a;
@@ -304,7 +305,7 @@ ft2_soc soc (
 	.con_out_data(con_out_data), .con_out_wr(con_out_wr), .con_out_full(port_in_full[0]),
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
-	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .frame_t(frame_t),
+	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .vpage(vpage), .vpage_row(vpage_row), .frame_t(frame_t),
 	.spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(SD_DO), .spi_cs_n(spi_cs_n),
 	.dbg_exit(dbg_exit), .cpu_run(cpu_run),
 	.sdr_a(SDR_A), .sdr_ba(SDR_BA), .sdr_dq_i(SDR_DQ), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),
@@ -321,7 +322,7 @@ ft2_video video (
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .show(cpu_run),
 	.pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d), .cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d),
-	.cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .frame_t(frame_t),
+	.cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .vpage(vpage), .vpage_row(vpage_row), .frame_t(frame_t),
 	.clk_pix(clk_pix), .rgb(vid_rgb), .hs(vid_hs), .vs(vid_vs), .de(vid_de)
 );
 

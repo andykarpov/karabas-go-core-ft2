@@ -104,6 +104,20 @@ static void command(char *line)
     }
     else if (!strcmp(a, "parent")) diskOpGoParent();
     else if (!strcmp(a, "nibbles")) nibblesPlay();    /* the Play button of Nibbles */
+    else if (!strcmp(a, "ptn") && sscanf(line, "%*s %63s", b) == 1)   /* pattern editor layouts (Config, Add / Sub) */
+    {
+        if (!strcmp(b, "frm")) cbConfigFramework();
+        else if (!strcmp(b, "stretch")) cbConfigPattStretch();
+        else if (!strcmp(b, "vol")) cbConfigShowVolCol();
+        else if (!strcmp(b, "chnnums")) cbConfigChanNums();
+        else if (!strcmp(b, "ch4")) rbConfigPatt4Chans();
+        else if (!strcmp(b, "ch6")) rbConfigPatt6Chans();
+        else if (!strcmp(b, "ch8")) rbConfigPatt8Chans();
+        else if (!strcmp(b, "ch12")) rbConfigPatt12Chans();
+        else if (!strcmp(b, "add")) pbAddChan();
+        else if (!strcmp(b, "sub")) pbSubChan();
+        else printf("scen: ptn %s?\n", b);
+    }
     else if (!strcmp(a, "play")) startPlaying(PLAYMODE_SONG, 0);
     else if (!strcmp(a, "stop")) stopPlaying();
     else if (!strcmp(a, "key") && sscanf(line, "%*s %63s", b) == 1)
@@ -135,10 +149,14 @@ static void command(char *line)
         if (!strcmp(b, "smped")) showSampleEditor();
         else if (!strcmp(b, "insted")) showInstEditor();
         else if (!strcmp(b, "diskop")) showDiskOpScreen();
-        else if (!strcmp(b, "patted")) { hideSampleEditor(); hideInstEditor(); }
+        else if (!strcmp(b, "patted")) {   /* back to the pattern editor (the Exit buttons; hide* left it unshown) */
+            if (ui.sampleEditorShown) exitSampleEditor();
+            if (ui.instEditorShown) exitInstEditor();
+        }
         else if (!strcmp(b, "config")) showConfigScreen();
         else if (!strcmp(b, "about")) showAboutScreen();
         else if (!strcmp(b, "nibbles")) showNibblesScreen();
+        else if (!strcmp(b, "extpat")) togglePatternEditorExtended();   /* the extended pattern editor on / off */
         else printf("scen: show %s?\n", b);
     }
     else if (!strcmp(a, "instr") && sscanf(line, "%*s %d", &n) == 1)

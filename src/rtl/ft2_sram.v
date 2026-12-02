@@ -19,6 +19,9 @@
    words are acked one a clock as { index, palette[index] } (the palette copy here, pal_* writes).
  - Video: vid_req (a pulse) asks vid_len halfwords from halfword address vid_adr; out as vid_we / vid_wa /
    vid_wd. Served between the CPU transactions, VID_CHUNK halfwords at a time; vid_busy until done.
+ - Pages (Ф2, the pattern editor without flicker, src/fw/kg_pat.c): CPU accesses to words >= page_thr go to
+   page wpage of the SRAM (page 1 = byte address + 0x100000, out of the CPU range), the rest to page 0; the page
+   of a write is taken as it enters the FIFO. The video adds its own page (ft2_video vpage).
  Pins: a halfword read in two clocks (MA from an IOB flip-flop held two clocks, MD into an IOB flip-flop at the
  end of the second); a byte written in three (MA, MD out with /OE off, /WE of the lane low, /WE high).
 */
@@ -37,6 +40,10 @@ module ft2_sram #(
 	input wire [31:0] wb_dat_i,
 	output reg [31:0] wb_dat_o = 32'd0,
 	output reg wb_ack = 1'b0,
+
+	// the page of the CPU accesses at and above page_thr (word address)
+	input wire wpage,
+	input wire [21:2] page_thr,
 
 	// the palette copy for the reads (the CPU writes both copies: here and in the video)
 	input wire pal_we,
@@ -81,20 +88,21 @@ reg [23:0] pal [0:255];
 always @(posedge clk)
 	if (pal_we) pal[pal_a] <= pal_d;
 
-// ------------------------------------------------------------------ write FIFO: { byte address, byte }
+// ------------------------------------------------------------------ write FIFO: { page, byte address, byte }
 
-reg [27:0] wq [0:15];
+wire cpu_page = wpage && wb_adr >= page_thr;
+reg [28:0] wq [0:15];
 reg [4:0] wq_w = 5'd0, wq_r = 5'd0;
 wire wq_empty = wq_w == wq_r;
 wire wq_full = (wq_w[3:0] == wq_r[3:0]) && (wq_w[4] != wq_r[4]);
-wire [27:0] wq_head = wq[wq_r[3:0]];
+wire [28:0] wq_head = wq[wq_r[3:0]];
 wire wb_req = wb_cyc & wb_stb & ~wb_ack;
 wire [7:0] w_idx = (wb_dat_i[31:24] == 8'hFF && wb_dat_i[23:0] != 24'd0) ? 8'hFD : wb_dat_i[31:24];
 wire w_take = wb_req & wb_we & ~wq_full;
 reg w_pop = 1'b0;
 always @(posedge clk) begin
 	if (w_take && wb_sel[3]) begin
-		wq[wq_w[3:0]] <= { wb_adr[21:2], w_idx };
+		wq[wq_w[3:0]] <= { cpu_page, wb_adr[21:2], w_idx };
 		wq_w <= wq_w + 5'd1;
 	end
 	if (w_pop) wq_r <= wq_r + 5'd1;
@@ -151,7 +159,7 @@ always @(posedge clk) begin
 			st <= S_VID;
 		end else if (!wq_empty && !w_pop) begin
 			cpu_last <= 1'b1;
-			ma_r <= { 2'b00, wq_head[27:9] };
+			ma_r <= { 1'b0, wq_head[28], wq_head[27:9] };
 			md_out <= { wq_head[7:0], wq_head[7:0] };
 			md_oe_n <= 16'h0000;
 			mrd_r <= 2'b11;
@@ -160,7 +168,7 @@ always @(posedge clk) begin
 			cpu_last <= 1'b1;
 			q_adr <= wb_adr;
 			q_line <= wb_cti == 3'b010;
-			ma_r <= wb_cti == 3'b010 ? { 2'b00, wb_adr[21:5], 2'b00 } : { 2'b00, wb_adr[21:3] };
+			ma_r <= wb_cti == 3'b010 ? { 1'b0, cpu_page, wb_adr[21:5], 2'b00 } : { 1'b0, cpu_page, wb_adr[21:3] };
 			rd_n <= 3'd0;
 			ph <= 1'b0;
 			rd_last <= wb_cti == 3'b010 ? 3'd4 : 3'd1;

@@ -15,7 +15,7 @@ V       ?= host
 NANO    ?= 0
 
 UP_C    := $(shell cd $(UP) && find . -name '*.c' -not -path './rtmidi/*' -not -path '*bin2h*' -not -path './helpdata/*' | sed 's|^\./||' | sort)
-KG_C    := kgsdl.c kg_drv.c kg_scen.c
+KG_C    := kgsdl.c kg_drv.c kg_scen.c kg_pat.c
 INC     := -Isdl -Icompat -I$(FS) -I. -include compat/kg_port.h
 WARN    := -w -Wno-incompatible-pointer-types
 

@@ -19,7 +19,8 @@
 //   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
 //   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
-//   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles.
+//   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles. 0x30 PAGE_W / 0x34 PAGE_V: the SRAM
+//   pages of the frame window (a second SRAM image; the shot follows PAGE_V).
 // Files: --file name=path puts the file into SDRAM from 0x11800000; the table at 0x11f00000:
 //   64 entries of { char name[56]; uint32 addr; uint32 size } (name "" = end).
 #include <cstdio>
@@ -34,6 +35,10 @@ static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE
 static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
 static std::vector<uint8_t> sram(SRAM_SIZE + 8), sdram(SDRAM_SIZE + 8);
 static SdCard sd;
+// SRAM pages (ft2_sram / ft2_video, src/fw/kg_pat.c): window accesses at and above pg_thr go to page pg_w
+static std::vector<uint8_t> sram2(SRAM_SIZE + 8);
+static uint32_t pg_w = 0, pg_thr = 0xffffffffu, pg_v = 0, pg_row = 400;
+static inline uint8_t *page(uint32_t a, int reg, uint8_t *p) { return (reg == 0 && pg_w && a >= pg_thr) ? &sram2[a] : p; }
 static inline uint8_t *host(uint32_t a, int &reg) {
     if (a < SRAM_SIZE) { reg = 0; return &sram[a]; }
     if (a - SDRAM_BASE < SDRAM_SIZE) { reg = 1; return &sdram[a - SDRAM_BASE]; }
@@ -171,6 +176,7 @@ int main(int argc, char **argv) {
         }
         uint8_t *p = host(a, reg);
         if (!p) bad("load from", a);
+        p = page(a, reg, p);
         if (dc.miss(a)) tot.dm[reg]++;
         uint32_t v = 0;
         memcpy(&v, p, sz);
@@ -188,6 +194,8 @@ int main(int argc, char **argv) {
             else if (o == 0x60) { spi_rd = sd.xfer((uint8_t)v); spi_cyc += 16.0 * (spi_div + 1); }
             else if (o == 0x64) { spi_cs = v & 15; sd.select(!(spi_cs & 1)); }
             else if (o == 0x68) spi_div = v & 0xffff;
+            else if (o == 0x30) { pg_w = v >> 31; pg_thr = v & 0x3ffffcu; }
+            else if (o == 0x34) { pg_v = v >> 31; pg_row = v & 0x1ff; }
             else if (o == 0x50) {
                 double b = busy(), fb_ = b - fr_last; fr_last = b;
                 fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
@@ -204,7 +212,7 @@ int main(int argc, char **argv) {
                 FILE *pp = fopen(p.c_str(), "wb");
                 if (pp) {
                     fprintf(pp, "P6\n632 400\n255\n");
-                    for (int i = 0; i < 632 * 400; i++) { uint32_t c; memcpy(&c, host(fb + i * 4, reg), 4); fputc((c >> 16) & 255, pp); fputc((c >> 8) & 255, pp); fputc(c & 255, pp); }
+                    for (int i = 0; i < 632 * 400; i++) { uint32_t c; uint32_t fa = fb + i * 4; uint8_t *q = host(fa, reg); if (pg_v && i / 632 >= (int)pg_row) q = &sram2[fa]; memcpy(&c, q, 4); fputc((c >> 16) & 255, pp); fputc((c >> 8) & 255, pp); fputc(c & 255, pp); }
                     fclose(pp);
                     printf("shot %s\n", p.c_str());
                 }
@@ -213,6 +221,7 @@ int main(int argc, char **argv) {
         }
         uint8_t *p = host(a, reg);
         if (!p) bad("store to", a);
+        p = page(a, reg, p);
         tot.st[reg]++;
         if (wfifo && reg == 0) {
             double t = busy() + tot.idle;
