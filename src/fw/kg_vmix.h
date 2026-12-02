@@ -68,6 +68,8 @@ typedef struct {
 #define KG_VLATE_OFS   0x100Cu   /* R: samples played at a boundary without a commit (after the first tick of a run) */
 #define KG_VSMP_OFS    0x1010u   /* R: samples made since the start */
 #define KG_VSTAT_OFS   0x1014u   /* R: bit 0 the interrupt, bit 1 a commit pending, bit 2 run */
+#define KG_VUNDER_OFS  0x1018u   /* R (RTL): strobes with the output FIFO empty while running */
+#define KG_VMAXCLK_OFS 0x101Cu   /* R (RTL): the most clocks one sample took */
 #define KG_VWIN        0x2000u   /* the window: 0x80001000..0x80002FFF */
 
 /* the registers */
