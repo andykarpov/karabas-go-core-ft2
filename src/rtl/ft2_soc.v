@@ -32,6 +32,10 @@
      50 W  FRAME_WAIT: the write is acked at the end of the next picture
      54 W  VBASE: the halfword address of the picture in the SRAM (ft2_video)
      58 W  CURSOR: bit 31 shown, 26..16 y, 10..0 x (signed: the top left of the 32 x 32 cursor in the picture)
+     60 W  SPI_DATA: a byte to send (starts it; ignored while busy)  R: bit 8 busy, 7..0 the byte received
+     64 W  SPI_CS: the chip selects, active low (bit 0 = the SD2 card)  R: them
+     68 W  SPI_DIV: the half period of SCK in clocks (75 MHz / (2 * (DIV + 1)))  R: it
+           (spi_master.v of the xdemax player core: the SD2 slot belongs to the core, kg_mcu2 ENABLE_SD2 0)
    0x80000400 W the palette: entry i = word i, RGB in bits 23..0 (both copies: ft2_video, ft2_sram)
    0x80000800 W the cursor: 64 words of 16 pixels (ft2_video)
    0x80001000..0x80001fff the voice engine (Ф3; acked, nothing yet)
@@ -95,6 +99,12 @@ module ft2_soc #(
 	output reg signed [10:0] cur_y = 11'sd0,
 	output reg cur_on = 1'b0,
 	input wire frame_t,
+
+	// the SPI bus: the SD2 card (spi_master.v)
+	output wire spi_sck,
+	output wire spi_mosi,
+	input wire spi_miso,
+	output wire spi_cs_n,
 
 	output reg [8:0] dbg_exit = 9'd0,
 	output wire cpu_run,
@@ -262,6 +272,22 @@ kg_sync #(.W(1)) sync_frame (.clk(clk), .d(frame_t), .q(frame_s));
 reg frame_p = 1'b0;
 wire frame_now = frame_s != frame_p;
 
+// the SPI master: written by the MMIO stage below (one-clock strobes)
+reg spi_wr_dat = 1'b0, spi_wr_cs = 1'b0, spi_wr_div = 1'b0;
+reg [15:0] spi_wd = 16'd0;
+reg [3:0] spi_cs_r = 4'hF;
+reg [15:0] spi_div_r = 16'd2;
+wire [7:0] spi_rdat;
+wire spi_busy;
+wire [3:0] spi_cs4;
+spi_master spi (
+	.clk(clk), .reset(reset),
+	.wr_dat(spi_wr_dat), .dat(spi_wd[7:0]), .wr_cs(spi_wr_cs), .cs_in(spi_wd[3:0]),
+	.wr_div(spi_wr_div), .div_in(spi_wd),
+	.miso(spi_miso), .rdat(spi_rdat), .busy(spi_busy), .sck(spi_sck), .mosi(spi_mosi), .cs_n(spi_cs4)
+);
+assign spi_cs_n = spi_cs4[0];
+
 // mouse sums
 function signed [11:0] sat_add(input signed [11:0] a, input [7:0] b);
 	reg signed [12:0] s;
@@ -287,6 +313,9 @@ wire io_go = d_req && d_io && !io_ack && !idle_on && !fw_on && !cpu_reset;
 always @(posedge clk) begin
 	io_ack <= 1'b0;
 	con_out_wr <= 1'b0;
+	spi_wr_dat <= 1'b0;
+	spi_wr_cs <= 1'b0;
+	spi_wr_div <= 1'b0;
 	pal_we <= 1'b0;
 	cur_we <= 1'b0;
 	frame_p <= frame_s;
@@ -339,6 +368,9 @@ always @(posedge clk) begin
 					8'h50: begin io_ack <= 1'b0; fw_on <= 1'b1; end
 					8'h54: vbase <= d_dat_o[20:0];
 					8'h58: begin cur_on <= d_dat_o[31]; cur_y <= d_dat_o[26:16]; cur_x <= d_dat_o[10:0]; end
+					8'h60: begin spi_wr_dat <= 1'b1; spi_wd <= d_dat_o[15:0]; end
+					8'h64: begin spi_wr_cs <= 1'b1; spi_wd <= d_dat_o[15:0]; spi_cs_r <= d_dat_o[3:0]; end
+					8'h68: begin spi_wr_div <= 1'b1; spi_wd <= d_dat_o[15:0]; spi_div_r <= d_dat_o[15:0]; end
 					default: ;
 				endcase
 			end
@@ -369,6 +401,9 @@ always @(posedge clk) begin
 				8'h2c: io_dat <= frames;
 				8'h40: begin io_dat <= us[31:0]; us_hi <= us[63:32]; end
 				8'h44: io_dat <= us_hi;
+				8'h60: io_dat <= { 23'd0, spi_busy, spi_rdat };
+				8'h64: io_dat <= { 28'd0, spi_cs_r };
+				8'h68: io_dat <= { 16'd0, spi_div_r };
 				default: ;
 			endcase
 		end

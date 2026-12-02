@@ -37,6 +37,11 @@ module ft2_tb (
 	output wire hs,
 	output wire vs,
 	output wire de,
+	// the SD2 card (tb_rtl.cpp: sdcard.h at the pins)
+	output wire spi_sck,
+	output wire spi_mosi,
+	input wire spi_miso,
+	output wire spi_cs_n,
 	// debug: the MMIO accesses of the CPU and the instruction bus
 	output wire dbg_io,
 	output wire dbg_we,
@@ -70,6 +75,7 @@ ft2_soc #(.SDRAM_INIT_CLOCKS(15'd100)) soc (
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
 	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .frame_t(frame_t),
+	.spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(spi_miso), .spi_cs_n(spi_cs_n),
 	.dbg_exit(dbg_exit), .cpu_run(cpu_run),
 	.sdr_a(sdr_a), .sdr_ba(sdr_ba), .sdr_dq_i(sdr_dq_i), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),
 	.sdr_dqm(sdr_dqm), .sdr_ras_n(sdr_ras_n), .sdr_cas_n(sdr_cas_n), .sdr_we_n(sdr_we_n),

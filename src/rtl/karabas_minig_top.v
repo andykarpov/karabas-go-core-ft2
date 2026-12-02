@@ -187,7 +187,7 @@ wire [31:0] ld_addr;
 wire ld_active, ld_wr, ld_ready;
 wire [8*1-1:0] sw;
 wire dvi_only;
-wire ft_cs_n, ft_mosi, ft_spi_on, sd2_cs_n, sd2_mosi;
+wire ft_cs_n, ft_mosi, ft_spi_on, spi_sck, spi_mosi, spi_cs_n;
 wire [15:0] dbg_addr;
 reg [15:0] dbg_data = 16'd0;
 wire osd_wr, osd_en, osd_zoom;
@@ -216,7 +216,7 @@ kg_mcu2 #(
 	.PORT_IN_AW(8),      // 256 bytes to the host (a LIST goes out at the CPU's pace)
 	.ENABLE_AUX(1),      // MATRIX_CMD: the audio peaks; DEBUG_*: the state of the core
 	.ENABLE_FT(1),
-	.ENABLE_SD2(1)
+	.ENABLE_SD2(0)       // the SD2 slot belongs to the core (spi_master in ft2_soc: Disk Op on FatFs)
 ) mcu (
 	.CLK(clk_sys),
 	.N_RESET(~areset),
@@ -260,15 +260,15 @@ kg_mcu2 #(
 
 	.FT_SPI_ON(ft_spi_on), .FT_VGA_ON(), .FT_RESET(), .FT_SCK(), .FT_MOSI(ft_mosi), .FT_MISO(FT_SPI_MISO),
 	.FT_CS_N(ft_cs_n),
-	.SD2_SCK(), .SD2_MOSI(sd2_mosi), .SD2_MISO(SD_DO), .SD2_CS_N(sd2_cs_n)
+	.SD2_SCK(), .SD2_MOSI(), .SD2_MISO(1'b1), .SD2_CS_N()
 );
 
 assign FT_SPI_CS_N = ft_spi_on ? ft_cs_n : 1'b1;
 assign FT_SPI_SCK = ft_spi_on ? mcu_sck_ibufg : 1'b1;
 assign FT_SPI_MOSI = ft_spi_on ? ft_mosi : 1'b1;
-assign SD_CS_N = sd2_cs_n;
-assign SD_DI = sd2_mosi;
-assign SD_CLK = mcu_sck_ibufg;
+assign SD_CS_N = spi_cs_n;
+assign SD_DI = spi_mosi;
+assign SD_CLK = spi_sck;
 
 wire sw_reset = sw[0*8];
 
@@ -305,6 +305,7 @@ ft2_soc soc (
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
 	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .frame_t(frame_t),
+	.spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(SD_DO), .spi_cs_n(spi_cs_n),
 	.dbg_exit(dbg_exit), .cpu_run(cpu_run),
 	.sdr_a(SDR_A), .sdr_ba(SDR_BA), .sdr_dq_i(SDR_DQ), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),
 	.sdr_dqm(SDR_DQM), .sdr_ras_n(SDR_RAS_N), .sdr_cas_n(SDR_CAS_N), .sdr_we_n(SDR_WE_N),

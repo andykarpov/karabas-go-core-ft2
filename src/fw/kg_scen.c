@@ -96,6 +96,12 @@ static void command(char *line)
         editor.loadMusicEvent = EVENT_LOADMUSIC_DISKOP;   /* as a Disk Op load: set up, not started */
         loadMusic(path);
     }
+    else if (!strcmp(a, "cd") && sscanf(line, "%*s %63s", b) == 1)
+    {
+        if (chdir(b) == 0) editor.diskOpReadDir = true;   /* Disk Op: as a click on a directory */
+        else printf("scen: cd %s failed\n", b);
+    }
+    else if (!strcmp(a, "parent")) diskOpGoParent();
     else if (!strcmp(a, "play")) startPlaying(PLAYMODE_SONG, 0);
     else if (!strcmp(a, "stop")) stopPlaying();
     else if (!strcmp(a, "key") && sscanf(line, "%*s %63s", b) == 1)

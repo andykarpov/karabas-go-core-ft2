@@ -14,7 +14,8 @@
 // table: the firmware takes the input of the board (kg_board.c), not a scenario.
 //
 // usage: tb_rtl ft2.bin [--file name=path ...] [--max Mcycles] [--frames N] [--shot f.ppm] [--sram f.bin]
-//        [--mouse ...] [--key ...] [--board]
+//        [--mouse ...] [--key ...] [--board] [--sd img]
+// --sd img: the SD2 card (sdcard.h, the same model as the ISS) at the SPI pins of the SoC.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include "Vft2_tb.h"
 #include "verilated.h"
+#include "sdcard.h"
 
 static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_SIZE = 32u << 20;
 static const uint32_t FILES_OFS = 0x01800000u, FTAB_OFS = 0x01f00000u;   // in the SDRAM (CPU 0x11800000 / 0x11f00000)
@@ -42,8 +44,10 @@ int main(int argc, char **argv) {
     struct Key { int code, at; }; std::vector<Key> keys;
     std::vector<std::pair<std::string, std::string>> files;
     bool board = false;
+    SdCard sdc; SdPins sdp; sdp.sd = &sdc;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--board")) board = true;
+        else if (!strcmp(argv[i], "--sd")) { if (!sdc.load(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "--frames")) stop_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_cycles = strtoull(argv[++i], 0, 10) * 1000000ull;
         else if (!strcmp(argv[i], "--shot")) shot = argv[++i];
@@ -79,7 +83,7 @@ int main(int argc, char **argv) {
     Vft2_tb *t = new Vft2_tb;
     t->reset = 1;
     t->kbd = 0; t->kbd_wr = 0; t->ms_x = t->ms_y = t->ms_z = t->ms_b = 0; t->ms_wr = 0;
-    t->sdr_dq_i = 0; t->MD_I = 0;
+    t->sdr_dq_i = 0; t->MD_I = 0; t->spi_miso = 1;
 
     // SDRAM model state
     bool open[4] = {false, false, false, false};
@@ -120,6 +124,8 @@ int main(int argc, char **argv) {
         t->clk_sys = 0; if (pix_edge) t->clk_pix = 0; t->eval();
         t->clk_sys = 1; if (pix_edge) t->clk_pix = 1; t->eval();
         cyc++;
+        sdp.step(t->spi_cs_n, t->spi_sck, t->spi_mosi);
+        t->spi_miso = sdp.miso;
         if (t->con_out_wr) { putchar(t->con_out_data); fflush(stdout); }
         if (t->dbg_io && t->dbg_we && (t->dbg_adr & 0xfff) == 4)
             fprintf(stderr, "MARK %u: %.3f ms (cycle %llu)\n", t->dbg_dat, cyc / 75000.0, (unsigned long long)cyc);
@@ -215,6 +221,8 @@ int main(int argc, char **argv) {
         fclose(pp);
     }
     if (sram_path) { FILE *q = fopen(sram_path, "wb"); fwrite(&sram[fb_pix], 1, 632 * 400, q); fclose(q); }
+    if (sdc.present) printf("\nSD cmds %llu reads %llu writes %llu", (unsigned long long)sdc.cmds,
+                            (unsigned long long)sdc.reads, (unsigned long long)sdc.writes);
     printf("\nEND cycles %llu (%.1f ms) frames %d sdram errors %d sync errors %d\n", (unsigned long long)cyc, cyc / 75000.0, frames, errors, sync_err);
     t->final();
     delete t;

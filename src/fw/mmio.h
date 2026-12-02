@@ -22,6 +22,9 @@
 #define MMIO_FRAME    MMIO_REG(0x50) /* W: wait for the end of the next picture (ISS: + frame statistics) */
 #define MMIO_VBASE    MMIO_REG(0x54) /* W: the picture in the SRAM (halfword address) */
 #define MMIO_CURSOR   MMIO_REG(0x58) /* W: bit 31 shown, 26..16 y, 10..0 x (signed, the top left) */
+#define MMIO_SPI_DATA MMIO_REG(0x60) /* W: a byte to send (starts it); R: bit 8 busy, 7..0 the byte received */
+#define MMIO_SPI_CS   MMIO_REG(0x64) /* W/R: chip selects, active low (bit 0 = the SD2 card) */
+#define MMIO_SPI_DIV  MMIO_REG(0x68) /* W/R: the half period of SCK in clocks (75 MHz / (2 * (DIV + 1))) */
 #define MMIO_PAL(i)   MMIO_REG(0x400 + 4 * (i))  /* W: palette entry i, RGB 23..0 */
 #define MMIO_CUR(i)   MMIO_REG(0x800 + 4 * (i))  /* W: cursor word i (64 x 16 pixels of 2 bits) */
 #define FB_ADDR       0x00010000u    /* the frame of ft2-clone (632 x 400 32-bit pixels) in the frame window (not 0: NULL) */

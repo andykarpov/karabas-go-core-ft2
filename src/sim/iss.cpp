@@ -10,6 +10,7 @@
 //
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
+//            [--sd img]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
@@ -17,6 +18,8 @@
 //   0x1000..0x1fff W the voice engine registers (counted). The map is the board's (src/rtl/ft2_soc.v): the
 //   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
+//   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
+//   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles.
 // Files: --file name=path puts the file into SDRAM from 0x11800000; the table at 0x11f00000:
 //   64 entries of { char name[56]; uint32 addr; uint32 size } (name "" = end).
 #include <cstdio>
@@ -25,10 +28,12 @@
 #include <cstdint>
 #include <vector>
 #include <string>
+#include "sdcard.h"
 
 static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE = 32u << 20;
 static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
 static std::vector<uint8_t> sram(SRAM_SIZE + 8), sdram(SDRAM_SIZE + 8);
+static SdCard sd;
 static inline uint8_t *host(uint32_t a, int &reg) {
     if (a < SRAM_SIZE) { reg = 0; return &sram[a]; }
     if (a - SDRAM_BASE < SDRAM_SIZE) { reg = 1; return &sdram[a - SDRAM_BASE]; }
@@ -77,6 +82,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wdrain")) wdrain = atof(argv[++i]);
         else if (!strcmp(argv[i], "--prof")) prof = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--shotdir")) shotdir = argv[++i];
+        else if (!strcmp(argv[i], "--sd")) { if (!sd.load(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
@@ -117,11 +123,13 @@ int main(int argc, char **argv) {
     uint64_t frames_waited = 0;
     uint64_t misal = 0;                      // misaligned accesses (the trap of kg_trap.c on the board)
     const double MISAL_CYCLES = 250;         // its cost: 64 register saves / loads + decode + byte accesses
+    double spi_cyc = 0;                      // SPI bytes (the CPU polls the busy bit)
+    uint32_t spi_rd = 0xff, spi_cs = 15, spi_div = 2;
     double wstall = 0;                       // write FIFO: stall cycles; done times of the stores in it (a ring)
     std::vector<double> wq(wfifo ? wfifo : 1, 0.0); uint32_t wq_head = 0; double wq_last = 0;
     auto busy = [&]() -> double {
         return base * (double)ninstr + line_sr * (double)(tot.im[0] + tot.dm[0]) + line_sd * (double)(tot.im[1] + tot.dm[1])
-             + stc * (double)((wfifo ? 0 : tot.st[0]) + tot.st[1]) + wstall + MISAL_CYCLES * (double)misal;
+             + stc * (double)((wfifo ? 0 : tot.st[0]) + tot.st[1]) + wstall + spi_cyc + MISAL_CYCLES * (double)misal;
     };
     auto now_cycles = [&]() -> double { return busy() + tot.idle; };
     // frame statistics (per mark window): frames, busy sum / max, frames over 1/60 s
@@ -155,6 +163,9 @@ int main(int argc, char **argv) {
             case 0x44: return us_hi_latch;
             case 0x14: return 0xffffffffu;
             case 0x2c: return (uint32_t)frames_waited;
+            case 0x60: return spi_rd;
+            case 0x64: return spi_cs;
+            case 0x68: return spi_div;
             }
             return 0;
         }
@@ -174,6 +185,9 @@ int main(int argc, char **argv) {
             else if (o == 0x04) print_mark(v);
             else if (o == 0x08) { exit_code = (int)v; done = true; }
             else if (o == 0x48) tot.idle += (double)v * mhz;
+            else if (o == 0x60) { spi_rd = sd.xfer((uint8_t)v); spi_cyc += 16.0 * (spi_div + 1); }
+            else if (o == 0x64) { spi_cs = v & 15; sd.select(!(spi_cs & 1)); }
+            else if (o == 0x68) spi_div = v & 0xffff;
             else if (o == 0x50) {
                 double b = busy(), fb_ = b - fr_last; fr_last = b;
                 fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
@@ -308,6 +322,8 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
     if (prof) fclose(prof);
+    if (sd.present) fprintf(stderr, "SD cmds %llu reads %llu writes %llu spi %.1f ms\n", (unsigned long long)sd.cmds,
+                            (unsigned long long)sd.reads, (unsigned long long)sd.writes, spi_cyc / (mhz * 1000.0));
     fprintf(stderr, "END misaligned %llu instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
            (unsigned long long)misal, (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",
            (unsigned long long)tot.im[0], (unsigned long long)tot.im[1], (unsigned long long)tot.dm[0], (unsigned long long)tot.dm[1],
