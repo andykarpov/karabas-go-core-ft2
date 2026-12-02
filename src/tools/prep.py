@@ -62,6 +62,11 @@ EDITS = {
          "SDL_CreateThread(kg_scope_stub, \"scope thread\", NULL); // karabas:"),
     ],
     # the voice engine takes the voices (kg_drv.c updateVoices); the float voices stay for the host reference
+    # the scope samples in fixed point (Ф2): kg_scope_fx.h replaces the float macros of ft2_scope_macros.h
+    "scopes/ft2_scopedraw.c": [
+        ('#include "ft2_scope_macros.h"\n',
+         '#include "ft2_scope_macros.h"\n#include "kg_scope_fx.h" // karabas: the scope samples in fixed point\n'),
+    ],
     "ft2_audio.c": [
         ("static voice_t voice[MAX_CHANNELS * 2];", "voice_t voice[MAX_CHANNELS * 2]; // karabas: not static (scope volume)"),
         ("void updateVoices(void)\n{", "void ft2_updateVoices(void) // karabas: renamed, kg_drv.c has updateVoices\n{"),
