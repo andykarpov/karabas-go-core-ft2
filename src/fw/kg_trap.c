@@ -9,9 +9,14 @@ static void con(const char *s) { while (*s) { while (MMIO_STAT & 1) ; MMIO_UART 
 static void hex(uint32_t v) { char b[9]; for (int i = 7; i >= 0; i--) { b[i] = "0123456789abcdef"[v & 15]; v >>= 4; } b[8] = 0; con(b); }
 
 uint32_t kg_trap_count;
+void kg_audio_irq(void);
 
 uint32_t kg_trap(uint32_t *x, uint32_t cause, uint32_t epc, uint32_t tval)
 {
+    if (cause & 0x80000000u)
+    {   /* an interrupt: the external one = the voice engine (kg_drv.c); the interrupted instruction runs again */
+        if ((cause & 0x7f) == 11) { kg_audio_irq(); return epc; }
+    }
     const uint32_t in = *(const uint32_t *)epc;
     const uint32_t op = in & 0x7f, f3 = (in >> 12) & 7, rd = (in >> 7) & 31, rs2 = (in >> 20) & 31;
     volatile uint8_t *p = (volatile uint8_t *)tval;

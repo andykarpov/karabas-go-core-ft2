@@ -16,7 +16,7 @@ void kg_ref_wav_close(void);
 #else
 void kg_vmodel_wav(const char *path);
 void kg_vmodel_report(void);
-void kg_vmodel_config(int lbits, uint32_t qramp);
+void kg_vmodel_config(int lbits);
 #endif
 
 uint64_t kg_time_us(void) { return now_us; }
@@ -71,7 +71,7 @@ int main(int argc, char *argv[])
     if (argc > 2) kg_ref_wav(argv[2]);
 #else
     if (argc > 2) kg_vmodel_wav(argv[2]);
-    if (argc > 3) kg_vmodel_config(atoi(argv[3]), 240);
+    if (argc > 3) kg_vmodel_config(atoi(argv[3]));
 #endif
     char *args[] = { "ft2", 0 };
     return ft2_main(1, args);

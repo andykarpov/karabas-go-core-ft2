@@ -160,7 +160,10 @@ int SDL_PollEvent(SDL_Event *e)
 void SDL_PumpEvents(void) {}
 Uint8 SDL_EventState(Uint32 t, int s) { (void)t; (void)s; return 1; }
 
-/* ---- audio: the device opens at the asked format; nothing calls the callback (kg_drv.c runs the ticks) ---- */
+/* ---- audio: the device opens at the asked format; nothing calls the callback (kg_drv.c runs the ticks by the
+   interrupt of the voice engine; lock = its mask, pause = its run bit) ---- */
+void kg_audio_lock(int on);
+void kg_audio_pause(int p);
 static SDL_AudioCallback audio_cb;
 static void *audio_ud;
 int SDL_GetNumAudioDrivers(void) { return 1; }
@@ -179,7 +182,7 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(const char *d, int c, const SDL_AudioSpec 
     return 1;
 }
 void kgsdl_audio_callback(Uint8 *stream, int len) { if (audio_cb) audio_cb(audio_ud, stream, len); }
-void SDL_CloseAudioDevice(SDL_AudioDeviceID d) { (void)d; }
-void SDL_PauseAudioDevice(SDL_AudioDeviceID d, int p) { (void)d; (void)p; }
-void SDL_LockAudioDevice(SDL_AudioDeviceID d) { (void)d; }
-void SDL_UnlockAudioDevice(SDL_AudioDeviceID d) { (void)d; }
+void SDL_CloseAudioDevice(SDL_AudioDeviceID d) { (void)d; kg_audio_pause(1); }
+void SDL_PauseAudioDevice(SDL_AudioDeviceID d, int p) { (void)d; kg_audio_pause(p); }
+void SDL_LockAudioDevice(SDL_AudioDeviceID d) { (void)d; kg_audio_lock(1); }
+void SDL_UnlockAudioDevice(SDL_AudioDeviceID d) { (void)d; kg_audio_lock(0); }

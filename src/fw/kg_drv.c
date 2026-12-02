@@ -1,5 +1,8 @@
-/* The audio driver: runs the replayer ticks by the output sample clock (48 kHz), as ft2-clone's audio callback
-   does, and hands the voices to the voice engine (kg_vmix.h) instead of the float mixer.
+/* The audio driver: runs the replayer ticks when the voice engine asks for them (kg_vmix.h: its interrupt "compute
+   the next tick", the CPU one tick ahead), as ft2-clone's audio callback does, and hands the voices to the engine
+   instead of the float mixer. rv32: kg_audio_tick runs in the interrupt (kg_trap.c), SDL_LockAudioDevice masks it
+   (nested), SDL_PauseAudioDevice = the engine's run bit. Host: kg_audio_poll steps the model sample by sample and
+   runs the tick when its interrupt is up.
    KG_REF (host only): the original callback runs instead (float mixer = the reference sound, out to a WAV). */
 #include <stdio.h>
 #include "ft2_header.h"
@@ -14,14 +17,21 @@
 extern voice_t voice[MAX_CHANNELS * 2];   /* ft2_audio.c (not static, prep.py) */
 void ft2_updateVoices(void);
 void fillVisualsSyncBuffer(void);
-#ifdef KG_VMODEL
-void kg_vmodel_apply(void);
-void kg_vmodel_render(uint32_t n);
-#endif
 
 #ifndef KG_RV32
 volatile kg_vreg_t kg_vregs_host[KG_VOICES];
 #endif
+
+static inline void vctl(uint32_t ofs, uint32_t v)
+{
+#ifdef KG_RV32
+    KG_VCTL(ofs) = v;
+#elif defined(KG_VMODEL)
+    kg_vmodel_write(ofs, v);
+#else
+    (void)ofs; (void)v;
+#endif
+}
 
 static uint32_t pan_q16[257];             /* FT2 sqrt pan table, 65536 = 1.0 */
 static uint32_t cur_l[KG_VOICES], cur_r[KG_VOICES];   /* gains at the tick boundary (= previous targets) */
@@ -35,19 +45,12 @@ static void vmix_init(void)
 }
 
 /* the replacement of ft2-clone's updateVoices (renamed ft2_updateVoices): same channel status handling */
-#ifdef KG_VMODEL
-void kg_vmodel_stop(int32_t i);
-#endif
 void kg_stop_voice(int32_t i)
 {
     if (i < 0 || i >= KG_VOICES) return;
     cur_l[i] = cur_r[i] = 0;
     KG_VREGS[i].flags = 0;
-#ifdef KG_RV32
-    *(volatile uint32_t *)((uintptr_t)KG_VREGS + KG_VSTOP_OFS) = (uint32_t)i;
-#elif defined(KG_VMODEL)
-    kg_vmodel_stop(i);
-#endif
+    vctl(KG_VSTOP_OFS, (uint32_t)i);
 }
 
 void updateVoices(void)
@@ -82,13 +85,21 @@ void updateVoices(void)
             {
                 if (status & CS_TRIGGER_VOICE)
                 {
-                    if (l0 | r0) fl |= VF_FORK;   /* the engine ramps the old sound out in 5 ms */
+                    if (l0 | r0)
+                    {   /* the engine ramps the old sound out in 5 ms: its gain at the boundary = the last target */
+                        const int32_t q = audio.quickVolRampSamples;
+                        fl |= VF_FORK;
+                        r->framp = (uint32_t)q;
+                        r->fdgain_l = q ? (int32_t)(-((int64_t)l0 << 16) / q) : 0;
+                        r->fdgain_r = q ? (int32_t)(-((int64_t)r0 << 16) / q) : 0;
+                    }
                     l0 = r0 = 0;                  /* the new one fades in from 0 */
                 }
                 if ((status & CS_TRIGGER_VOICE) || tl != l0 || tr != r0)
                     len = (status & CS_USE_QUICK_VOLRAMP) ? audio.quickVolRampSamples : audio.samplesPerTickInt;
             }
             r->gain_l = tl; r->gain_r = tr;
+            r->gain0_l = l0; r->gain0_r = r0;
             r->ramp = len;
             r->dgain_l = len ? (int32_t)(((int64_t)((int32_t)tl - (int32_t)l0) << 16) / (int32_t)len) : 0;
             r->dgain_r = len ? (int32_t)(((int64_t)((int32_t)tr - (int32_t)r0) << 16) / (int32_t)len) : 0;
@@ -111,6 +122,8 @@ void updateVoices(void)
             if (s->loopLength < 1) loopType = 0;
             if (s->dataPtr == NULL || length < 1)
                 fl |= VF_STOP;
+            else if ((s->flags & SAMPLE_16BIT) && ((uintptr_t)s->dataPtr & 1))
+                fl |= VF_STOP;   /* the engine reads 16-bit samples as halfwords: never odd (prep SMP_DAT_OFFSET) */
             else
             {
                 const int32_t end = loopType ? s->loopStart + s->loopLength : length;
@@ -152,6 +165,79 @@ void kg_ref_wav(const char *path) { wav = fopen(path, "wb"); wav_bytes = 0; if (
 void kg_ref_wav_close(void) { if (wav) { wav_hdr(); fclose(wav); wav = 0; } }
 #endif
 
+/* one replayer tick, as audioCallback (the length of the tick: as its tickSampleCounter), then COMMIT */
+void kg_audio_tick(void)
+{
+    replayerBusy = true;
+    if (!musicPaused)
+    {
+        if (audio.volumeRampingFlag)
+            resetRampVolumes();
+        tickReplayer();
+        updateVoices();
+        if (audio.samplesPerTickInt != 0)
+            fillVisualsSyncBuffer();
+    }
+    replayerBusy = false;
+    uint32_t len = (uint32_t)audio.samplesPerTickInt;
+    audio.tickSampleCounterFrac += audio.samplesPerTickFrac;
+    if (audio.tickSampleCounterFrac >= BPM_FRAC_SCALE)
+    {
+        audio.tickSampleCounterFrac &= BPM_FRAC_MASK;
+        len++;
+    }
+    if (len == 0) len = OUT_HZ / 50u;   /* no tempo yet: 20 ms (an interrupt per sample otherwise) */
+    audio.tickSampleCounter = (int32_t)len;
+    vctl(KG_VCOMMIT_OFS, len);
+}
+
+/* SDL_LockAudioDevice / Unlock (nested) and SDL_PauseAudioDevice */
+static int lock_n, irq_on;
+#ifdef KG_RV32
+static void irq_update(void)
+{   /* mie.MEIE: the external interrupt (the engine) */
+    if (irq_on && lock_n == 0) __asm__ volatile ("csrs mie, %0" :: "r"(0x800u));
+    else __asm__ volatile ("csrc mie, %0" :: "r"(0x800u));
+}
+void kg_audio_irq(void)   /* kg_trap.c: the external interrupt */
+{
+    if (KG_VCTL(KG_VSTAT_OFS) & 1u) kg_audio_tick();   /* the level may lag the COMMIT by a clock: no second tick */
+}
+#else
+static void irq_update(void) {}
+#endif
+void kg_audio_lock(int on)
+{
+    if (on) lock_n++;
+    else if (lock_n) lock_n--;
+    irq_update();
+}
+void kg_audio_pause(int p)
+{
+#ifdef KG_RV32
+    if (!irq_on)
+    {   /* the first start: the engine's input of the VexRiscv interrupt mask (CSR 0xBC0), mstatus.MIE */
+        irq_on = 1;
+        __asm__ volatile ("csrw 0xBC0, %0" :: "r"(1u));
+        __asm__ volatile ("csrsi mstatus, 8");
+        irq_update();
+    }
+#else
+    irq_on = 1;
+#endif
+    vctl(KG_VCTRL_OFS, p ? 0u : 1u);
+}
+uint32_t kg_audio_late(void)
+{
+#ifdef KG_RV32
+    return KG_VCTL(KG_VLATE_OFS);
+#elif defined(KG_VMODEL)
+    return kg_vmodel_read(KG_VLATE_OFS);
+#else
+    return 0;
+#endif
+}
+
 static uint64_t smp_done;
 
 void kg_audio_poll(void)
@@ -168,40 +254,14 @@ void kg_audio_poll(void)
         if (wav) { fwrite(buf, 4, n, wav); wav_bytes += n * 4; }
         smp_done += n;
     }
-#else
-    while (smp_done < now)
+#elif defined(KG_VMODEL)
+    /* the host: the engine model by its sample clock; its interrupt runs the tick at once (no lateness) */
+    for (; smp_done < now; smp_done++)
     {
-        if (audio.tickSampleCounter <= 0)   /* a new replayer tick, as audioCallback */
-        {
-            replayerBusy = true;
-            if (!musicPaused)
-            {
-                if (audio.volumeRampingFlag)
-                    resetRampVolumes();
-                tickReplayer();
-                updateVoices();
-#ifdef KG_VMODEL
-                kg_vmodel_apply();
-#endif
-                if (audio.samplesPerTickInt != 0)
-                    fillVisualsSyncBuffer();
-            }
-            replayerBusy = false;
-            audio.tickSampleCounter = audio.samplesPerTickInt;
-            audio.tickSampleCounterFrac += audio.samplesPerTickFrac;
-            if (audio.tickSampleCounterFrac >= BPM_FRAC_SCALE)
-            {
-                audio.tickSampleCounterFrac &= BPM_FRAC_MASK;
-                audio.tickSampleCounter++;
-            }
-        }
-        uint64_t n = now - smp_done;
-        if (n > (uint64_t)audio.tickSampleCounter) n = (uint64_t)audio.tickSampleCounter;
-        audio.tickSampleCounter -= (int32_t)n;
-        smp_done += n;
-#ifdef KG_VMODEL
-        kg_vmodel_render((uint32_t)n);
-#endif
+        if (kg_vmodel_irq()) kg_audio_tick();
+        kg_vmodel_strobe();
     }
+#else
+    smp_done = now;   /* rv32: the engine runs the ticks by its interrupt */
 #endif
 }

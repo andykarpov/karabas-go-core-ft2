@@ -41,9 +41,12 @@
            (spi_master.v of the xdemax player core: the SD2 slot belongs to the core, kg_mcu2 ENABLE_SD2 0)
    0x80000400 W the palette: entry i = word i, RGB in bits 23..0 (both copies: ft2_video, ft2_sram)
    0x80000800 W the cursor: 64 words of 16 pixels (ft2_video)
-   0x80001000..0x80001fff the voice engine (Ф3; acked, nothing yet)
- Instruction fetch: the SDRAM only (the program). The I and D buses share the SDRAM (D first), the
- owner keeps it to the last ack of its transaction (CTI 010 = more beats).
+   0x80001000..0x80002fff the voice engine (Ф3, ft2_voice.v, src/fw/kg_vmix.h): the voice blocks, the controls
+     from 0x80002000; its interrupt = external interrupt 0 of the CPU; it ends an IDLE / FRAME_WAIT early
+     (the CPU takes the interrupt after the store; the firmware waits in loops)
+ Instruction fetch: the SDRAM only (the program). The voice engine, the D and the I buses share the SDRAM (in
+ this order), the owner keeps it to the last ack of its transaction (CTI 010 = more beats).
+ The sound: the engine's samples (pcm_l / pcm_r, pcm_t toggles at each) by the 48 kHz toggle aud_t (clk_pix).
 
  Loader (kg_mcu2 LD_*, while the CPU is in reset): kind 0 (the ROMs of the .kg) to the SDRAM from 0, a byte
  per SDRAM write (byte select), ld_ready low while one is pending. The CPU is held in reset while anything
@@ -104,6 +107,11 @@ module ft2_soc #(
 	output reg vpage = 1'b0,
 	output reg [8:0] vpage_row = 9'd400,
 	input wire frame_t,
+	// the sound: the 48 kHz toggle of the HDMI audio (clk_pix) in, the samples of the voice engine out
+	input wire aud_t,
+	output wire signed [15:0] pcm_l,
+	output wire signed [15:0] pcm_r,
+	output wire pcm_t,
 
 	// the SPI bus: the SD2 card (spi_master.v)
 	output wire spi_sck,
@@ -147,6 +155,12 @@ reg [24:0] ld_a = 25'd0;
 reg [7:0] ld_d = 8'd0;
 assign ld_ready = ~ld_pend;
 
+// the voice engine (its instance after the MMIO decode)
+wire v_irq, v_cyc, v_ack;
+wire [24:2] v_adr;
+wire [2:0] v_cti;
+wire [31:0] v_q;
+
 // ------------------------------------------------------------------ CPU
 
 wire i_cyc, i_stb, d_cyc, d_stb, d_we;
@@ -161,7 +175,7 @@ VexRiscv cpu (
 	.externalResetVector(RESET_VECTOR),
 	.timerInterrupt(1'b0),
 	.softwareInterrupt(1'b0),
-	.externalInterruptArray(32'd0),
+	.externalInterruptArray({ 31'd0, v_irq }),
 	.iBusWishbone_CYC(i_cyc),
 	.iBusWishbone_STB(i_stb),
 	.iBusWishbone_ACK(i_ack),
@@ -196,8 +210,8 @@ wire d_sr = ~d_io & ~d_adr[26];
 
 // ------------------------------------------------------------------ SDRAM and its owner
 
-localparam [1:0] O_NONE = 2'd0, O_D = 2'd1, O_I = 2'd2, O_LD = 2'd3;
-reg [1:0] own = O_NONE;
+localparam [2:0] O_NONE = 3'd0, O_D = 3'd1, O_I = 3'd2, O_LD = 3'd3, O_V = 3'd4;
+reg [2:0] own = O_NONE;
 wire sd_ack;
 wire [31:0] sd_dat;
 reg sd_cyc, sd_we;
@@ -212,6 +226,7 @@ always @(*) begin
 	O_D: begin sd_cyc = d_req; sd_we = d_we; sd_sel = d_sel; sd_adr = d_adr[22:0]; sd_cti = d_cti; sd_wdat = d_dat_o; end
 	O_I: begin sd_cyc = i_req; sd_we = 1'b0; sd_sel = 4'hF; sd_adr = i_adr[22:0]; sd_cti = i_cti; end
 	O_LD: begin sd_cyc = ld_pend; sd_we = 1'b1; sd_sel = 4'b0001 << ld_a[1:0]; sd_adr = ld_a[24:2]; sd_cti = 3'd0; sd_wdat = {4{ld_d}}; end
+	O_V: begin sd_cyc = v_cyc; sd_adr = v_adr; sd_cti = v_cti; end
 	default: ;
 	endcase
 end
@@ -222,7 +237,8 @@ always @(posedge clk) begin
 		own <= ld_pend ? O_LD : O_NONE;
 		if (own == O_LD && sd_ack) own <= O_NONE;
 	end else if (own == O_NONE) begin
-		if (d_req && d_sd) own <= O_D;
+		if (v_cyc) own <= O_V;
+		else if (d_req && d_sd) own <= O_D;
 		else if (i_req) own <= O_I;
 	end else if (sd_ack && sd_cti != 3'b010)
 		own <= O_NONE;
@@ -314,10 +330,24 @@ reg [31:0] idle_left = 32'd0;
 reg fw_on = 1'b0;
 
 // d_adr: word address; bit 29 = 0x80000000; the 0x1000 window = bit 10 of the word address
-wire io_regs = d_adr[10:8] == 3'b000;           // 0x000..0x3ff
-wire io_pal = d_adr[10:8] == 3'b001;            // 0x400..0x7ff
-wire io_cur = d_adr[10:6] == 5'b01000;          // 0x800..0x8ff
+wire io_regs = d_adr[11:8] == 4'b0000;          // 0x000..0x3ff
+wire io_pal = d_adr[11:8] == 4'b0001;           // 0x400..0x7ff
+wire io_cur = d_adr[11:6] == 6'b001000;         // 0x800..0x8ff
+wire v_win = d_adr[11:10] == 2'b01 || d_adr[11:10] == 2'b10;   // 0x1000..0x2fff: the voice engine
 wire io_go = d_req && d_io && !io_ack && !idle_on && !fw_on && !cpu_reset;
+
+wire aud_s;
+kg_sync #(.W(1)) sync_aud (.clk(clk), .d(aud_t), .q(aud_s));
+reg aud_p = 1'b0;
+always @(posedge clk) aud_p <= aud_s;
+ft2_voice voice (
+	.clk(clk), .reset(cpu_reset),
+	.cpu_we(io_go & d_we & v_win), .cpu_adr({ d_adr[11], d_adr[9:0] }), .cpu_dat(d_dat_o), .cpu_q(v_q), .irq(v_irq),
+	.smp_stb(aud_s != aud_p), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_t(pcm_t),
+	.m_cyc(v_cyc), .m_adr(v_adr), .m_cti(v_cti), .m_ack(v_ack), .m_dat(sd_dat),
+	.hold(1'b0), .o_vld(), .o_l(), .o_r(), .busy()
+);
+assign v_ack = (own == O_V) & sd_ack;
 
 always @(posedge clk) begin
 	io_ack <= 1'b0;
@@ -348,6 +378,8 @@ always @(posedge clk) begin
 		end else
 			us_div <= us_div + 7'd1;
 		if (fw_on && frame_now) begin fw_on <= 1'b0; io_ack <= 1'b1; end
+		// the voice engine asks for a tick: the waits end now (the firmware loops)
+		if ((idle_on || fw_on) && v_irq) begin idle_on <= 1'b0; fw_on <= 1'b0; io_ack <= 1'b1; end
 	end
 
 	if (con_in_wr && !cin_full) begin
@@ -388,7 +420,7 @@ always @(posedge clk) begin
 			// the voice engine window and the rest: acked, nothing
 		end else begin
 			io_ack <= 1'b1;
-			io_dat <= 32'd0;
+			io_dat <= v_win ? v_q : 32'd0;
 			if (io_regs) case (io_off[7:0])
 				8'h0c: io_dat <= cycles;
 				8'h10: io_dat <= { 30'd0, ~cin_empty, con_out_full };
