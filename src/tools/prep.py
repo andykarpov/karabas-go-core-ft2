@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Copy ft2-clone (upstream/ft2-clone/src) into the build tree and apply the karabas edits.
+
+Every edit names one exact piece of upstream text; it must occur exactly once, or prep fails (so an upstream
+change is noticed, not silently skipped). The edited files keep their names; each edit is marked karabas:.
+usage: prep.py <upstream src dir> <out dir>
+"""
+import os, shutil, sys
+
+EDITS = {
+    # the frame hook: scenario / input, the replayer ticks, the scopes (no threads on the board)
+    "ft2_main.c": [
+        # no float mixer on the board: the sinc tables (~500 M instructions of soft double at start) are not built
+        ("if (!setupExecutablePath() || !loadBMPs() || !setupWindowedSincTables())",
+         "if (!setupExecutablePath() || !loadBMPs()) // karabas: no setupWindowedSincTables (the RTL mixer interpolates)"),
+        ("\t\tbeginFPSCounter();\n\t\thandleThreadEvents();",
+         "\t\tbeginFPSCounter();\n\t\tkg_frame_hook(); // karabas:\n\t\thandleThreadEvents();"),
+    ],
+    # the frame buffer lives where the video hardware reads it
+    "ft2_video.c": [
+        ("video.frameBuffer = (uint32_t *)malloc(SCREEN_W * SCREEN_H * sizeof (uint32_t));",
+         "video.frameBuffer = kg_fb_alloc(SCREEN_W * SCREEN_H * sizeof (uint32_t)); // karabas:"),
+    ],
+    # the scopes are updated from the frame hook (kg_scopes_poll) instead of their own 64 Hz thread
+    "scopes/ft2_scopes.c": [
+        ("bool initScopes(void)\n{",
+         "static int32_t kg_scope_stub(void *p) { (void)p; return true; } // karabas:\n"
+         "void kg_scopes_poll(void) // karabas: called by the frame hook\n{\n"
+         "\tstatic bool started;\n"
+         "\tif (!started) { hpc_SetDurationInHz(&scopeHpc, SCOPE_HZ); hpc_ResetCounters(&scopeHpc); started = true; }\n"
+         "\twhile (SDL_GetPerformanceCounter() >= scopeHpc.endTimeInt)\n\t{\n"
+         "\t\teditor.scopeThreadBusy = true;\n\t\tupdateScopes();\n\t\teditor.scopeThreadBusy = false;\n"
+         "\t\tscopeHpc.endTimeInt += scopeHpc.durationInt; // 64 Hz = 15625 us: no fraction with the us counter\n"
+         "\t}\n}\n\nbool initScopes(void)\n{"),
+        ("SDL_CreateThread(scopeThreadFunc, \"scope thread\", NULL);",
+         "SDL_CreateThread(kg_scope_stub, \"scope thread\", NULL); // karabas:"),
+    ],
+    # the voice engine takes the voices (kg_drv.c updateVoices); the float voices stay for the host reference
+    "ft2_audio.c": [
+        ("static voice_t voice[MAX_CHANNELS * 2];", "voice_t voice[MAX_CHANNELS * 2]; // karabas: not static (scope volume)"),
+        ("void updateVoices(void)\n{", "void ft2_updateVoices(void) // karabas: renamed, kg_drv.c has updateVoices\n{"),
+        ("static void fillVisualsSyncBuffer(void)", "void fillVisualsSyncBuffer(void) // karabas: not static"),
+        ("static void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix)",
+         "void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix) // karabas: not static"),
+    ],
+    # sync queues of 256 ticks (4096 took 2.7 MB; our audio latency is one tick)
+    "ft2_audio.h": [
+        ("#define SYNC_QUEUE_LEN 4095", "#define SYNC_QUEUE_LEN 255 // karabas: was 4095"),
+    ],
+}
+
+
+def main():
+    src, out = sys.argv[1], sys.argv[2]
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    shutil.copytree(src, out, ignore=shutil.ignore_patterns("rtmidi", "*.exe", "*.rc", "*.bat"))
+    for name, edits in EDITS.items():
+        path = os.path.join(out, name)
+        with open(path, encoding="latin-1") as f:
+            text = f.read()
+        for old, new in edits:
+            n = text.count(old)
+            if n != 1:
+                sys.exit(f"prep: {name}: expected 1 match, found {n}: {old[:60]!r}")
+            text = text.replace(old, new)
+        with open(path, "w", encoding="latin-1") as f:
+            f.write(text)
+    print(f"prep: {out} ({sum(len(e) for e in EDITS.values())} edits)")
+
+
+if __name__ == "__main__":
+    main()
