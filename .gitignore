@@ -1,0 +1,7 @@
+build/
+src/sim/iss
+*.ppm
+*.wav
+*.xm
+*.XM
+__pycache__/

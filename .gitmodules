@@ -1,0 +1,3 @@
+[submodule "upstream/ft2-clone"]
+	path = upstream/ft2-clone
+	url = https://github.com/8bitbubsy/ft2-clone.git
