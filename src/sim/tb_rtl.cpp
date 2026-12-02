@@ -14,7 +14,7 @@
 // table: the firmware takes the input of the board (kg_board.c), not a scenario.
 //
 // usage: tb_rtl ft2.bin [--file name=path ...] [--max Mcycles] [--frames N] [--shot f.ppm] [--sram f.bin]
-//        [--mouse ...] [--key ...] [--board] [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N]
+//        [--mouse ...] [--key ...] [--board] [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // --sd img: the SD2 card (sdcard.h, the same model as the ISS) at the SPI pins of the SoC.
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +52,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sd-out")) sd_out = argv[++i];
         else if (!strcmp(argv[i], "--sd-err")) sdc.err_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sd-werr")) sdc.werr_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-die")) sdc.die_after = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-nocrc")) sdc.no_crc = true;
         else if (!strcmp(argv[i], "--frames")) stop_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_cycles = strtoull(argv[++i], 0, 10) * 1000000ull;
         else if (!strcmp(argv[i], "--shot")) shot = argv[++i];

@@ -157,6 +157,9 @@ static int fsr(int r) { return r < 0 ? fail(-r) : 0; }
 int _unlink(const char *p) { return kg_fs_on() ? fsr(kg_fs_unlink(p)) : fail(EROFS); }
 int _link(const char *a, const char *b) { (void)a; (void)b; return fail(EROFS); }
 int _rename(const char *a, const char *b) { return kg_fs_on() ? fsr(kg_fs_rename(a, b)) : fail(EROFS); }
+/* newlib rename() = _link + _unlink (no _link here: Disk Op Rename failed): FatFs f_rename itself; an existing
+   target is refused (EEXIST), as ft2-clone expects ("Access denied, or file already exists") */
+int rename(const char *a, const char *b) { return _rename(a, b); }
 int mkdir(const char *p, mode_t m) { (void)m; return kg_fs_on() ? fsr(kg_fs_mkdir(p)) : fail(EROFS); }
 int rmdir(const char *p) { return kg_fs_on() ? fsr(kg_fs_unlink(p)) : fail(EROFS); }
 int chdir(const char *p) { return kg_fs_on() ? fsr(kg_fs_chdir(p)) : 0; }   /* the bench: one flat directory */
@@ -199,17 +202,48 @@ int closedir(DIR *d) { if (d->fs) kg_fs_closedir(); return 0; }
 #include <signal.h>
 int sigaction(int s, const struct sigaction *a, struct sigaction *o) { (void)s; (void)a; (void)o; return 0; }
 
-/* iconv (ft2-clone converts file names between the system encoding and its own): identity, byte for byte */
+/* iconv: ft2-clone (as on Linux) keeps file names in UTF-8 and shows / types them in CP850: the two directions
+   it asks for, by the tables of FatFs (ffunicode.c); the card's names come from FatFs in UTF-8 (FF_LFN_UNICODE 2).
+   UTF-8 -> CP850 drops what CP850 has not (//IGNORE). Ф2: before, identity + CP850 names in FatFs showed é as
+   a blank in Disk Op and Rename wrote the blank back. */
 #include <iconv.h>
-iconv_t iconv_open(const char *to, const char *from) { (void)to; (void)from; return (iconv_t)1; }
+uint16_t ff_oem2uni(uint16_t oem, uint16_t cp);           /* fatfs/ffunicode.c (ff.h: its DIR clashes) */
+uint16_t ff_uni2oem(uint32_t uni, uint16_t cp);
+iconv_t iconv_open(const char *to, const char *from)
+{
+    (void)from;
+    return (iconv_t)(uintptr_t)((to[0] == 'U' || to[0] == 'u') ? 1 : 2);   /* 1: CP850 -> UTF-8, 2: UTF-8 -> CP850 */
+}
 int iconv_close(iconv_t cd) { (void)cd; return 0; }
 size_t iconv(iconv_t cd, char **in, size_t *inleft, char **out, size_t *outleft)
 {
-    (void)cd;
     if (!in || !*in) return 0;
-    size_t n = *inleft < *outleft ? *inleft : *outleft;
-    memcpy(*out, *in, n);
-    *in += n; *out += n; *inleft -= n; *outleft -= n;
-    if (*inleft) { errno = E2BIG; return (size_t)-1; }
-    return 0;
+    const unsigned char *s = (const unsigned char *)*in;
+    size_t left = *inleft;
+    while (left)
+    {
+        unsigned char o[4]; size_t no = 0, ni = 1;
+        if ((uintptr_t)cd == 1)
+        {
+            unsigned u = s[0] < 0x80 ? s[0] : ff_oem2uni(s[0], 850);
+            if (u < 0x80) o[no++] = (unsigned char)u;
+            else if (u < 0x800) { o[no++] = (unsigned char)(0xC0 | u >> 6); o[no++] = (unsigned char)(0x80 | (u & 0x3F)); }
+            else { o[no++] = (unsigned char)(0xE0 | u >> 12); o[no++] = (unsigned char)(0x80 | ((u >> 6) & 0x3F)); o[no++] = (unsigned char)(0x80 | (u & 0x3F)); }
+        }
+        else
+        {
+            unsigned u = s[0];
+            if (u >= 0xF0 && left >= 4) { u = (u & 7) << 18 | (s[1] & 0x3Fu) << 12 | (s[2] & 0x3Fu) << 6 | (s[3] & 0x3Fu); ni = 4; }
+            else if (u >= 0xE0 && left >= 3) { u = (u & 15) << 12 | (s[1] & 0x3Fu) << 6 | (s[2] & 0x3Fu); ni = 3; }
+            else if (u >= 0xC0 && left >= 2) { u = (u & 31) << 6 | (s[1] & 0x3Fu); ni = 2; }
+            else if (u >= 0x80) u = 0;                   /* a stray byte: dropped */
+            if (u && u < 0x80) o[no++] = (unsigned char)u;
+            else if (u) { unsigned c = ff_uni2oem(u, 850); if (c) o[no++] = (unsigned char)c; }
+        }
+        if (no > *outleft) { errno = E2BIG; break; }
+        memcpy(*out, o, no); *out += no; *outleft -= no;
+        s += ni; left -= ni;
+    }
+    *in = (char *)s; *inleft = left;
+    return left ? (size_t)-1 : 0;
 }

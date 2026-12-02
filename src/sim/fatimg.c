@@ -1,6 +1,6 @@
 /* Host tool for the SD tests (test_sdwrite.sh): files into and out of a FAT / exFAT image through FatFs of the
    firmware (src/fw/fatfs), for exFAT, which mtools cannot do. The image file is the drive.
-   fatimg img put <local> <path> | get <path> <local> | mkdir <path> */
+   fatimg img put <local> <path> | get <path> <local> | mkdir <path> | ls <dir> (names, UTF-8; a directory with /) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +27,12 @@ int main(int argc, char **argv)
     static BYTE buf[65536];
     if ((r = f_mount(&fs, "", 1))) return die("mount", r);
     if (!strcmp(argv[2], "mkdir")) { if ((r = f_mkdir(argv[3]))) return die(argv[3], r); }
+    else if (!strcmp(argv[2], "ls")) {
+        DIR d; FILINFO fi;
+        if ((r = f_opendir(&d, argv[3]))) return die(argv[3], r);
+        while (!(r = f_readdir(&d, &fi)) && fi.fname[0]) printf("%s%s\n", fi.fname, (fi.fattrib & AM_DIR) ? "/" : "");
+        f_closedir(&d);
+    }
     else if (!strcmp(argv[2], "put") && argc == 5) {
         FILE *in = fopen(argv[3], "rb");
         if (!in) { perror(argv[3]); return 1; }

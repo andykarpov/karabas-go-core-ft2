@@ -10,7 +10,7 @@
 //
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
-//            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N]
+//            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
@@ -92,6 +92,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sd-out")) sd_out = argv[++i];
         else if (!strcmp(argv[i], "--sd-err")) sd.err_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sd-werr")) sd.werr_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-die")) sd.die_after = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-nocrc")) sd.no_crc = true;
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }

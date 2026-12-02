@@ -139,6 +139,19 @@ static void command(char *line)
         resume_at = frame + 1;
     }
     else if (!strcmp(a, "move") && sscanf(line, "%*s %d %d", &x0, &y0) == 2) { mx = x0; my = y0; kgsdl_mouse(mx, my, 0); }
+    else if (!strcmp(a, "text"))   /* the rest of the line as typed text (UTF-8: one event a character) */
+    {
+        const char *t = strstr(line, "text") + 4;
+        if (*t == ' ') t++;
+        while (*t && *t != '\n' && *t != '\r')
+        {
+            SDL_Event e; memset(&e, 0, sizeof e);
+            e.type = SDL_TEXTINPUT;
+            int k = 0;
+            do e.text.text[k++] = *t++; while ((*t & 0xC0) == 0x80 && k < 4);
+            kgsdl_push(&e);
+        }
+    }
     else if (!strcmp(a, "click") && sscanf(line, "%*s %d %d", &x0, &y0) == 2)
     {
         mx = x0; my = y0; kgsdl_mouse(mx, my, SDL_BUTTON_LMASK);

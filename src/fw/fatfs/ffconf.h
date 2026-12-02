@@ -23,7 +23,7 @@
 #define FF_CODE_PAGE	850	/* karabas: the charset of ft2-clone names (cp850ToUnichar) */
 #define FF_USE_LFN		1
 #define FF_MAX_LFN		255
-#define FF_LFN_UNICODE	0	/* karabas: names in the code page above (iconv = identity) */
+#define FF_LFN_UNICODE	2	/* karabas: names in UTF-8, as ft2-clone keeps them on Linux (syscalls.c iconv: UTF-8 <-> CP850) */
 #define FF_LFN_BUF		255
 #define FF_SFN_BUF		12
 

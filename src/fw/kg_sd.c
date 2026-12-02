@@ -34,6 +34,8 @@ void spi_fill(uint8_t b, int n) { while (n-- > 0) spi_xfer(b); }
      sector misread at 12.5 MHz and later written back by FatFs damages the volume.
    - A block written is checked by CMD13 (status) and read back and compared; a failure is retried, then the
      writes stop (sd_wp) until the next init.
+   - Writes only if the card checks CRCs: CMD59 accepted and a command with a wrong CRC7 refused (sd_init);
+     else the volume is write protected.
    - Timeouts by the microsecond counter: the data token 100 ms, the busy of a write 500 ms (SD spec 250 ms). */
 
 #define SD_CS spi_cs(0xF & ~(1 << SPI_CS_SD2))
@@ -109,6 +111,7 @@ static int block_read(uint8_t *buf) {
 int sd_is_hc(void) { return hc; }
 uint32_t sd_sectors(void) { return nsec; }
 int sd_wp(void) { return wp; }
+int sd_crc(void) { return crc_on; }
 uint32_t sd_retries(void) { return n_retry; }
 
 int sd_init(void) {
@@ -172,6 +175,20 @@ int sd_init(void) {
     SD_RELEASE();
     if (r != 0x00) return 5;
   }
+
+  // the CRC check proven: a command with a wrong CRC7 must come back "CRC error" (R1 bit 3); a card that took
+  // CMD59 but does not check stays read only (writes unprotected on the wire are what this driver refuses)
+  if (crc_on) {
+    uint8_t b[6] = { 0x40 | 13, 0, 0, 0, 0, 0 };
+    b[5] = crc7(b, 5) ^ 0x02;
+    SD_CS;
+    spi_send(b, 6);
+    r = r1();
+    if (r == 0x00) spi_xfer(0xFF);          // R2 of a card that took it anyway
+    SD_RELEASE();
+    crc_on = r != 0xFF && (r & 0x08);
+  }
+  wp = !crc_on;
 
   spi_div(2);                     // 12.5 MHz
   spi_cs(0xF);
