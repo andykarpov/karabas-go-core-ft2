@@ -2,6 +2,7 @@ build/
 src/sim/iss
 src/sim/fatimg
 src/sim/vreplay
+src/sim/vrand
 src/sim/tb_voice
 *.ppm
 *.wav

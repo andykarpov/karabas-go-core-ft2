@@ -26,3 +26,7 @@ fatimg: fatimg.c ../fw/fatfs/ff.c ../fw/fatfs/ffunicode.c ../fw/fatfs/ffconf.h
 obj_voice/tb_voice: tb_voice.cpp ../rtl/ft2_voice.v kg_vmodel_iss.o
 	verilator --cc --exe --build -j 3 -O3 -Wno-fatal -Wno-lint -Wno-style --top-module ft2_voice -Mdir obj_voice -o tb_voice \
 	  -CFLAGS "-O2" -LDFLAGS "$(abspath kg_vmodel_iss.o)" -MAKEFLAGS "OPT_FAST=-O3 OPT_SLOW=-O1" ../rtl/ft2_voice.v tb_voice.cpp >obj_voice.log 2>&1 || { tail -20 obj_voice.log; exit 1; }
+
+# Ф3: a random trace in the domain of kg_vmix.h for tb_voice (every flag, short loops, the divider, pauses)
+vrand: vrand.c kg_vmodel_iss.o
+	gcc -O2 -o $@ $< kg_vmodel_iss.o
