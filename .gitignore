@@ -1,5 +1,6 @@
 build/
 src/sim/iss
+src/sim/fatimg
 *.ppm
 *.wav
 *.xm

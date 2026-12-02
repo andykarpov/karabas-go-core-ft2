@@ -28,6 +28,13 @@ EDITS = {
          "\t\tif (ui.patternEditorShown)\n\t\t{ // karabas: kg_pat.c\n\t\t\tkg_pat_begin();\n"
          "\t\t\twritePattern(editor.row, editor.editPattern);\n\t\t\tkg_pat_end();\n\t\t}\n"),
     ],
+    # the "threads" of ft2-clone (load / save) run in the main loop here: okBoxThreadSafe would wait for the main
+    # loop to show its box forever (a save error hung the board); show it at once
+    "ft2_sysreqs.c": [
+        ("int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
+         "int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
+         "\treturn okBox(type, headline, text, checkBoxCallback); // karabas: no threads\n"),
+    ],
     # leaving the extended pattern editor: the paged area of kg_pat.c shrinks before the top screens are drawn
     "ft2_pattern_ed.c": [
         ("void exitPatternEditorExtended(void)\n{\n",

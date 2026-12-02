@@ -19,3 +19,5 @@ int sd_read(uint32_t lba, uint8_t *buf, uint32_t count);  /* 0 done */
 int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count);
 int sd_is_hc(void);
 uint32_t sd_sectors(void);
+int sd_wp(void);                                       /* writes stopped after a failure (until sd_init) */
+uint32_t sd_retries(void);                             /* blocks read / written again since the init */

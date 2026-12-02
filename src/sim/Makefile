@@ -11,3 +11,7 @@ obj_rtl/tb_rtl: tb_rtl.cpp sdcard.h $(RTL)
 	verilator --cc --exe --build -j 3 -O3 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
 	  --top-module ft2_tb -Mdir obj_rtl -o tb_rtl \
 	  -CFLAGS "-O2" -MAKEFLAGS "OPT_FAST=-O3 OPT_SLOW=-O1" $(RTL) tb_rtl.cpp >obj_rtl.log 2>&1 || { tail -20 obj_rtl.log; exit 1; }
+
+# test_sdwrite.sh: files into / out of an exFAT image (the firmware's FatFs on the host)
+fatimg: fatimg.c ../fw/fatfs/ff.c ../fw/fatfs/ffunicode.c ../fw/fatfs/ffconf.h
+	$(CC) -O2 -I../fw/fatfs -o $@ fatimg.c ../fw/fatfs/ff.c ../fw/fatfs/ffunicode.c

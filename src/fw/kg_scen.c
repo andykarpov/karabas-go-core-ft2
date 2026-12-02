@@ -23,6 +23,8 @@
 #include "ft2_header.h"
 #include "ft2_replayer.h"
 #include "ft2_module_loader.h"
+#include "ft2_module_saver.h"
+#include <strings.h>
 #include "ft2_sample_ed.h"
 #include "ft2_inst_ed.h"
 #include "ft2_diskop.h"
@@ -103,6 +105,12 @@ static void command(char *line)
         else printf("scen: cd %s failed\n", b);
     }
     else if (!strcmp(a, "parent")) diskOpGoParent();
+    else if (!strcmp(a, "save") && sscanf(line, "%*s %63s", b) == 1)   /* the song as XM (.mod: MOD), as Disk Op */
+    {
+        size_t l = strlen(b);
+        editor.moduleSaveMode = (l > 4 && !strcasecmp(b + l - 4, ".mod")) ? 0 : 1;
+        saveMusic(b);
+    }
     else if (!strcmp(a, "nibbles")) nibblesPlay();    /* the Play button of Nibbles */
     else if (!strcmp(a, "ptn") && sscanf(line, "%*s %63s", b) == 1)   /* pattern editor layouts (Config, Add / Sub) */
     {

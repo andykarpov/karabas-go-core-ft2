@@ -10,7 +10,7 @@
 //
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
-//            [--sd img]
+//            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
@@ -35,6 +35,7 @@ static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE
 static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
 static std::vector<uint8_t> sram(SRAM_SIZE + 8), sdram(SDRAM_SIZE + 8);
 static SdCard sd;
+static const char *sd_out = nullptr;
 // SRAM pages (ft2_sram / ft2_video, src/fw/kg_pat.c): window accesses at and above pg_thr go to page pg_w
 static std::vector<uint8_t> sram2(SRAM_SIZE + 8);
 static uint32_t pg_w = 0, pg_thr = 0xffffffffu, pg_v = 0, pg_row = 400;
@@ -88,6 +89,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--prof")) prof = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--shotdir")) shotdir = argv[++i];
         else if (!strcmp(argv[i], "--sd")) { if (!sd.load(argv[++i])) return 2; }
+        else if (!strcmp(argv[i], "--sd-out")) sd_out = argv[++i];
+        else if (!strcmp(argv[i], "--sd-err")) sd.err_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-werr")) sd.werr_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
@@ -331,8 +335,8 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
     if (prof) fclose(prof);
-    if (sd.present) fprintf(stderr, "SD cmds %llu reads %llu writes %llu spi %.1f ms\n", (unsigned long long)sd.cmds,
-                            (unsigned long long)sd.reads, (unsigned long long)sd.writes, spi_cyc / (mhz * 1000.0));
+    if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi %.1f ms\n", spi_cyc / (mhz * 1000.0)); }
+    if (sd.present && sd_out && !sd.save(sd_out)) return 2;
     fprintf(stderr, "END misaligned %llu instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
            (unsigned long long)misal, (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",
            (unsigned long long)tot.im[0], (unsigned long long)tot.im[1], (unsigned long long)tot.dm[0], (unsigned long long)tot.dm[1],
