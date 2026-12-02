@@ -1,0 +1,51 @@
+# Ф0 measurement scenario (src/sim/run_f0.sh): each "mark N" closes window N; ~60 frames = 1 s
+wait 5
+mem
+mark 0
+# 1: idle, empty song, pattern editor (5 s)
+wait 300
+mark 1
+# 2: loading a 3.2 MB 32-channel XM (the frames around the load)
+load je32.xm
+wait 2
+mem
+mark 2
+# 3: playback, pattern editor + 32 scopes (10 s)
+play
+wait 600
+mark 3
+# 4: sample editor while playing (instrument 2, a 76695-point sample) (5 s)
+instr 2
+show smped
+wait 300
+mark 4
+# 5: a range drag over the waveform while playing (sample editor redraw per frame)
+drag 100 220 500 220 120
+wait 10
+mark 5
+# 6: instrument editor while playing (envelopes, piano) (5 s)
+show insted
+wait 300
+mark 6
+# 7: Disk Op while playing (5 s)
+show diskop
+wait 300
+mark 7
+# 8: back to the pattern editor, stopped, cursor scrolling down 60 rows
+show patted
+stop
+key down
+wait 1
+key down
+wait 1
+key down
+wait 1
+key down
+wait 1
+key pgdn
+wait 1
+key pgdn
+wait 30
+mark 8
+shot f0_end
+quit

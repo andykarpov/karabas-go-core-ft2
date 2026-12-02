@@ -1,0 +1,287 @@
+// Ф0 RV32IM ISS for the ft2-clone bench (decoder and cache / time model from core-maximite / core-doom iss.cpp).
+// Memory: SRAM 4 MB at 0x00000000, SDRAM 32 MB at 0x10000000, MMIO at 0x80000000 (uncached).
+// Cache model as VexRiscv: I$ / D$ of 32-byte lines (1 way = direct-mapped, as the VexRiscv we build; more = LRU
+// what-if), D$ write-through without allocate.
+// Time model (core-doom Ф0.4, Verilator-calibrated for VexRiscv at the CPU clock; core-maximite checked 16K):
+//   busy cycles = BASE * instr + line fills * (SDRAM --sdram-line | SRAM --sram-line) [+ --st * stores]
+//   time = busy + idle (kg_idle_us: the CPU waits for vsync / sleeps; it is not counted as busy).
+//
+// usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
+//            [--st C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
+// MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
+//   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
+//   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
+//   0x50 W frame end (frame statistics); 0x1000..0x1fff W the voice engine registers (counted).
+// Files: --file name=path puts the file into SDRAM from 0x11800000; the table at 0x11f00000:
+//   64 entries of { char name[56]; uint32 addr; uint32 size } (name "" = end).
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <vector>
+#include <string>
+
+static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE = 32u << 20;
+static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
+static std::vector<uint8_t> sram(SRAM_SIZE + 8), sdram(SDRAM_SIZE + 8);
+static inline uint8_t *host(uint32_t a, int &reg) {
+    if (a < SRAM_SIZE) { reg = 0; return &sram[a]; }
+    if (a - SDRAM_BASE < SDRAM_SIZE) { reg = 1; return &sdram[a - SDRAM_BASE]; }
+    reg = -1; return nullptr;
+}
+struct Cache {
+    uint32_t sets = 0, ways = 1;
+    std::vector<uint32_t> tag, age;
+    uint32_t clk = 0;
+    void init(uint32_t bytes, uint32_t w) { ways = w ? w : 1; sets = bytes / 32 / ways; tag.assign(sets ? sets * ways : 1, 0xffffffffu); age.assign(tag.size(), 0); }
+    bool miss(uint32_t a) {
+        if (!sets) return true;
+        uint32_t l = a >> 5, s = (l % sets) * ways;
+        clk++;
+        for (uint32_t w = 0; w < ways; w++) if (tag[s + w] == l) { age[s + w] = clk; return false; }
+        uint32_t v = 0;
+        for (uint32_t w = 1; w < ways; w++) if (age[s + w] < age[s + v]) v = w;
+        tag[s + v] = l; age[s + v] = clk;
+        return true;
+    }
+};
+struct Cnt { uint64_t instr = 0, im[2] = {0, 0}, dm[2] = {0, 0}, st[2] = {0, 0}, vreg = 0; double busy = 0, idle = 0; };
+
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: %s ft2.bin [--file name=path] [--mhz 75] [--icache B] [--dcache B] ...\n", argv[0]); return 2; }
+    uint64_t max_instr = 50000ull * 1000 * 1000;
+    uint32_t icb = 16384, dcb = 8192, org = SDRAM_BASE, ways = 1, fb = 0x10000;
+    double mhz = 75, base = 1.5, line_sd = 28, line_sr = 34, stc = 0;
+    const char *shotdir = ".";
+    FILE *prof = 0;
+    std::vector<std::pair<std::string, std::string>> files;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--max")) max_instr = strtoull(argv[++i], 0, 10) * 1000000ull;
+        else if (!strcmp(argv[i], "--icache")) icb = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--dcache")) dcb = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ways")) ways = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--org")) org = strtoul(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--fb")) fb = strtoul(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--mhz")) mhz = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--base")) base = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--sdram-line")) line_sd = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--sram-line")) line_sr = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--st")) stc = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--prof")) prof = fopen(argv[++i], "w");
+        else if (!strcmp(argv[i], "--shotdir")) shotdir = argv[++i];
+        else if (!strcmp(argv[i], "--file")) {
+            std::string s = argv[++i]; size_t eq = s.find('=');
+            if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
+            files.push_back({ s.substr(0, eq), s.substr(eq + 1) });
+        }
+        else { fprintf(stderr, "unknown %s\n", argv[i]); return 2; }
+    }
+    int reg;
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) { perror(argv[1]); return 2; }
+    size_t n = fread(host(org, reg), 1, 16u << 20, f);
+    fclose(f);
+    (void)n;
+    {   // the file table
+        uint32_t at = FILES_BASE, e = 0;
+        for (auto &fl : files) {
+            FILE *q = fopen(fl.second.c_str(), "rb");
+            if (!q) { perror(fl.second.c_str()); return 2; }
+            fseek(q, 0, SEEK_END); long sz = ftell(q); fseek(q, 0, SEEK_SET);
+            if (at + sz > FILES_END || e >= 63 || fl.first.size() > 55) { fprintf(stderr, "files: no room for %s\n", fl.first.c_str()); return 2; }
+            if (fread(host(at, reg), 1, sz, q) != (size_t)sz) { perror("read"); return 2; }
+            fclose(q);
+            uint8_t *t = host(FTAB + e * 64, reg);
+            memset(t, 0, 64); memcpy(t, fl.first.c_str(), fl.first.size());
+            uint32_t a = at, s = (uint32_t)sz; memcpy(t + 56, &a, 4); memcpy(t + 60, &s, 4);
+            at = (at + (uint32_t)sz + 31) & ~31u; e++;
+        }
+        memset(host(FTAB + e * 64, reg), 0, 64);
+    }
+    Cache ic, dc; ic.init(icb, ways); dc.init(dcb, ways);
+    uint32_t x[32] = {0}, pc = org;
+    uint64_t ninstr = 0;
+    Cnt tot, mark0;
+    int exit_code = 0;
+    bool done = false;
+    uint32_t us_hi_latch = 0;
+    auto busy = [&]() -> double {
+        return base * (double)ninstr + line_sr * (double)(tot.im[0] + tot.dm[0]) + line_sd * (double)(tot.im[1] + tot.dm[1])
+             + stc * (double)(tot.st[0] + tot.st[1]);
+    };
+    auto now_cycles = [&]() -> double { return busy() + tot.idle; };
+    // frame statistics (per mark window): frames, busy sum / max, frames over 1/60 s
+    double fr_last = 0, fr_sum = 0, fr_max = 0; uint64_t fr_n = 0, fr_over = 0;
+    auto bad = [&](const char *what, uint32_t a) {
+        fprintf(stderr, "%s %08x at pc %08x ra %08x after %llu\n", what, a, pc, x[1], (unsigned long long)ninstr);
+        exit(3);
+    };
+    auto print_mark = [&](uint32_t id) {
+        Cnt d; double b = busy();
+        d.instr = ninstr - mark0.instr;
+        for (int r = 0; r < 2; r++) { d.im[r] = tot.im[r] - mark0.im[r]; d.dm[r] = tot.dm[r] - mark0.dm[r]; d.st[r] = tot.st[r] - mark0.st[r]; }
+        d.vreg = tot.vreg - mark0.vreg;
+        double db = b - mark0.busy, di = tot.idle - mark0.idle, ms = (db + di) / (mhz * 1000.0);
+        printf("MARK %u: %.1f ms  busy %.1f%%  instr %.2fM  frames %llu busy avg %.2f ms max %.2f ms over16.7 %llu  "
+               "im %llu/%llu dm %llu/%llu st %llu/%llu vreg %llu\n",
+               id, ms, ms > 0 ? 100.0 * db / (db + di) : 0, d.instr / 1e6, (unsigned long long)fr_n,
+               fr_n ? fr_sum / fr_n / (mhz * 1000.0) : 0, fr_max / (mhz * 1000.0), (unsigned long long)fr_over,
+               (unsigned long long)d.im[0], (unsigned long long)d.im[1], (unsigned long long)d.dm[0], (unsigned long long)d.dm[1],
+               (unsigned long long)d.st[0], (unsigned long long)d.st[1], (unsigned long long)d.vreg);
+        fflush(stdout);
+        mark0 = tot; mark0.instr = ninstr; mark0.busy = b;
+        fr_sum = fr_max = 0; fr_n = fr_over = 0;
+    };
+    auto ld = [&](uint32_t a, int sz) -> uint32_t {
+        if (a & 0x80000000u) {
+            switch (a & 0xfff) {
+            case 0x0c: return (uint32_t)(uint64_t)busy();
+            case 0x40: { uint64_t us = (uint64_t)(now_cycles() / mhz); us_hi_latch = (uint32_t)(us >> 32); return (uint32_t)us; }
+            case 0x44: return us_hi_latch;
+            }
+            return 0;
+        }
+        uint8_t *p = host(a, reg);
+        if (!p) bad("load from", a);
+        if (dc.miss(a)) tot.dm[reg]++;
+        uint32_t v = 0;
+        memcpy(&v, p, sz);
+        return v;
+    };
+    auto st = [&](uint32_t a, uint32_t v, int sz) {
+        if (a & 0x80000000u) {
+            if ((a & 0xf000) == 0x1000) { tot.vreg++; return; }
+            uint32_t o = a & 0xfff;
+            if (o == 0x00) putchar((char)v);
+            else if (o == 0x04) print_mark(v);
+            else if (o == 0x08) { exit_code = (int)v; done = true; }
+            else if (o == 0x48) tot.idle += (double)v * mhz;
+            else if (o == 0x50) {
+                double b = busy(), fb_ = b - fr_last; fr_last = b;
+                fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
+            }
+            else if (o == 0x4c) {
+                char name[64]; int k = 0;
+                for (; k < 63; k++) { uint8_t *q = host(v + k, reg); if (!q || !*q) break; name[k] = (char)*q; }
+                name[k] = 0;
+                std::string p = std::string(shotdir) + "/" + name + ".ppm";
+                FILE *pp = fopen(p.c_str(), "wb");
+                if (pp) {
+                    fprintf(pp, "P6\n632 400\n255\n");
+                    for (int i = 0; i < 632 * 400; i++) { uint32_t c; memcpy(&c, host(fb + i * 4, reg), 4); fputc((c >> 16) & 255, pp); fputc((c >> 8) & 255, pp); fputc(c & 255, pp); }
+                    fclose(pp);
+                    printf("shot %s\n", p.c_str());
+                }
+            }
+            return;
+        }
+        uint8_t *p = host(a, reg);
+        if (!p) bad("store to", a);
+        tot.st[reg]++;
+        memcpy(p, &v, sz);
+    };
+
+    while (!done && ninstr < max_instr) {
+        if (prof && (ninstr & 255) == 0) fprintf(prof, "%x %x\n", pc, x[1]);
+        uint8_t *ip = host(pc, reg);
+        if (!ip) bad("fetch from", pc);
+        if (ic.miss(pc)) tot.im[reg]++;
+        uint32_t in; memcpy(&in, ip, 4);
+        uint32_t op = in & 0x7f, rd = (in >> 7) & 31, f3 = (in >> 12) & 7, rs1 = (in >> 15) & 31, rs2 = (in >> 20) & 31, f7 = in >> 25;
+        int32_t immi = (int32_t)in >> 20;
+        int32_t imms = ((int32_t)in >> 25 << 5) | ((in >> 7) & 31);
+        int32_t immb = (((int32_t)in >> 31) << 12) | (((in >> 7) & 1) << 11) | (((in >> 25) & 63) << 5) | (((in >> 8) & 15) << 1);
+        int32_t immj = (((int32_t)in >> 31) << 20) | (in & 0xff000) | (((in >> 20) & 1) << 11) | (((in >> 21) & 1023) << 1);
+        uint32_t a = x[rs1], b = x[rs2], r = 0, npc = pc + 4;
+        bool wr = true;
+        switch (op) {
+        case 0x37: r = in & 0xfffff000u; break;
+        case 0x17: r = pc + (in & 0xfffff000u); break;
+        case 0x6f: r = pc + 4; npc = pc + immj; break;
+        case 0x67: r = pc + 4; npc = (a + immi) & ~1u; break;
+        case 0x63: {
+            bool t = false;
+            switch (f3) {
+            case 0: t = a == b; break; case 1: t = a != b; break;
+            case 4: t = (int32_t)a < (int32_t)b; break; case 5: t = (int32_t)a >= (int32_t)b; break;
+            case 6: t = a < b; break; case 7: t = a >= b; break;
+            default: fprintf(stderr, "bad branch at %08x\n", pc); return 3;
+            }
+            if (t) npc = pc + immb;
+            wr = false; break;
+        }
+        case 0x03: {
+            uint32_t ea = a + immi;
+            switch (f3) {
+            case 0: r = (uint32_t)(int32_t)(int8_t)ld(ea, 1); break;
+            case 1: r = (uint32_t)(int32_t)(int16_t)ld(ea, 2); break;
+            case 2: r = ld(ea, 4); break;
+            case 4: r = ld(ea, 1) & 0xff; break;
+            case 5: r = ld(ea, 2) & 0xffff; break;
+            default: fprintf(stderr, "bad load at %08x\n", pc); return 3;
+            }
+            break;
+        }
+        case 0x23: {
+            uint32_t ea = a + imms;
+            st(ea, b, f3 == 0 ? 1 : f3 == 1 ? 2 : 4);
+            wr = false; break;
+        }
+        case 0x13: {
+            uint32_t sh = immi & 31;
+            switch (f3) {
+            case 0: r = a + immi; break;
+            case 2: r = (int32_t)a < immi; break;
+            case 3: r = a < (uint32_t)immi; break;
+            case 4: r = a ^ immi; break;
+            case 6: r = a | immi; break;
+            case 7: r = a & immi; break;
+            case 1: r = a << sh; break;
+            case 5: r = (in >> 30 & 1) ? (uint32_t)((int32_t)a >> sh) : a >> sh; break;
+            }
+            break;
+        }
+        case 0x33:
+            if (f7 == 1) {
+                int64_t sa = (int32_t)a, sb = (int32_t)b;
+                switch (f3) {
+                case 0: r = a * b; break;
+                case 1: r = (uint32_t)((sa * sb) >> 32); break;
+                case 2: r = (uint32_t)((sa * (int64_t)(uint64_t)b) >> 32); break;
+                case 3: r = (uint32_t)(((uint64_t)a * b) >> 32); break;
+                case 4: r = b == 0 ? 0xffffffffu : (a == 0x80000000u && b == 0xffffffffu) ? a : (uint32_t)((int32_t)a / (int32_t)b); break;
+                case 5: r = b == 0 ? 0xffffffffu : a / b; break;
+                case 6: r = b == 0 ? a : (a == 0x80000000u && b == 0xffffffffu) ? 0 : (uint32_t)((int32_t)a % (int32_t)b); break;
+                case 7: r = b == 0 ? a : a % b; break;
+                }
+            } else {
+                switch (f3) {
+                case 0: r = (f7 & 0x20) ? a - b : a + b; break;
+                case 1: r = a << (b & 31); break;
+                case 2: r = (int32_t)a < (int32_t)b; break;
+                case 3: r = a < b; break;
+                case 4: r = a ^ b; break;
+                case 5: r = (f7 & 0x20) ? (uint32_t)((int32_t)a >> (b & 31)) : a >> (b & 31); break;
+                case 6: r = a | b; break;
+                case 7: r = a & b; break;
+                }
+            }
+            break;
+        case 0x0f: wr = false; break; // fence
+        case 0x73: r = 0; wr = (rd != 0); break;   // csr reads 0 (no interrupts in the bench)
+        default:
+            fprintf(stderr, "illegal %08x at %08x after %llu\n", in, pc, (unsigned long long)ninstr);
+            return 3;
+        }
+        if (wr && rd) x[rd] = r;
+        pc = npc;
+        ninstr++;
+    }
+    fflush(stdout);
+    if (prof) fclose(prof);
+    fprintf(stderr, "END instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
+           (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",
+           (unsigned long long)tot.im[0], (unsigned long long)tot.im[1], (unsigned long long)tot.dm[0], (unsigned long long)tot.dm[1],
+           (unsigned long long)tot.st[0], (unsigned long long)tot.st[1], icb, dcb, ways);
+    return done ? exit_code : 1;
+}

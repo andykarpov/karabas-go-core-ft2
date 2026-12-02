@@ -1,0 +1,207 @@
+/* The audio driver: runs the replayer ticks by the output sample clock (48 kHz), as ft2-clone's audio callback
+   does, and hands the voices to the voice engine (kg_vmix.h) instead of the float mixer.
+   KG_REF (host only): the original callback runs instead (float mixer = the reference sound, out to a WAV). */
+#include <stdio.h>
+#include "ft2_header.h"
+#include "ft2_audio.h"
+#include "ft2_replayer.h"
+#include "ft2_structs.h"
+#include "kg_plat.h"
+#include "kg_vmix.h"
+
+#define OUT_HZ 48000u
+
+extern voice_t voice[MAX_CHANNELS * 2];   /* ft2_audio.c (not static, prep.py) */
+void ft2_updateVoices(void);
+void fillVisualsSyncBuffer(void);
+#ifdef KG_VMODEL
+void kg_vmodel_apply(void);
+void kg_vmodel_render(uint32_t n);
+#endif
+
+#ifndef KG_RV32
+volatile kg_vreg_t kg_vregs_host[KG_VOICES];
+#endif
+
+static uint32_t pan_q16[257];             /* FT2 sqrt pan table, 65536 = 1.0 */
+static uint32_t cur_l[KG_VOICES], cur_r[KG_VOICES];   /* gains at the tick boundary (= previous targets) */
+static int inited;
+
+static void vmix_init(void)
+{
+    for (int i = 0; i <= 256; i++)   /* bit-accurate to FT2, as ft2_audio.c calcPanningTable */
+        pan_q16[i] = (uint32_t)(int32_t)round(65536.0 * sqrt(i * (1.0 / 256.0)));
+    inited = 1;
+}
+
+/* the replacement of ft2-clone's updateVoices (renamed ft2_updateVoices): same channel status handling */
+#ifdef KG_VMODEL
+void kg_vmodel_stop(int32_t i);
+#endif
+void kg_stop_voice(int32_t i)
+{
+    if (i < 0 || i >= KG_VOICES) return;
+    cur_l[i] = cur_r[i] = 0;
+    KG_VREGS[i].flags = 0;
+#ifdef KG_RV32
+    *(volatile uint32_t *)((uintptr_t)KG_VREGS + KG_VSTOP_OFS) = (uint32_t)i;
+#elif defined(KG_VMODEL)
+    kg_vmodel_stop(i);
+#endif
+}
+
+void updateVoices(void)
+{
+    if (!inited) vmix_init();
+    channel_t *ch = channel;
+    for (int32_t i = 0; i < song.numChannels; i++, ch++)
+    {
+        const uint8_t status = ch->status;
+        if (status == 0)
+            continue;
+#ifndef KG_REF
+        ch->tmpStatus = status;
+        ch->status = 0;
+#endif
+        if (ch->dontRenderThisChannel)
+            continue;
+
+        volatile kg_vreg_t *r = &KG_VREGS[i];
+        uint32_t fl = 0;
+
+        if (status & CS_UPDATE_VOL)
+            voice[i].scopeVolume = (uint16_t)(int32_t)((ch->fFinalVol * 32768.0f) + 0.5f);
+
+        if (status & (CS_UPDATE_VOL + CS_UPDATE_PAN))
+        {
+            const uint32_t vol = (uint32_t)(int32_t)(ch->fFinalVol * 65536.0f);
+            const uint32_t tl = (uint32_t)(((uint64_t)vol * pan_q16[256 - ch->finalPan]) >> 16);
+            const uint32_t tr = (uint32_t)(((uint64_t)vol * pan_q16[ch->finalPan]) >> 16);
+            uint32_t l0 = cur_l[i], r0 = cur_r[i], len = 0;
+            if (audio.volumeRampingFlag)
+            {
+                if (status & CS_TRIGGER_VOICE)
+                {
+                    if (l0 | r0) fl |= VF_FORK;   /* the engine ramps the old sound out in 5 ms */
+                    l0 = r0 = 0;                  /* the new one fades in from 0 */
+                }
+                if ((status & CS_TRIGGER_VOICE) || tl != l0 || tr != r0)
+                    len = (status & CS_USE_QUICK_VOLRAMP) ? audio.quickVolRampSamples : audio.samplesPerTickInt;
+            }
+            r->gain_l = tl; r->gain_r = tr;
+            r->ramp = len;
+            r->dgain_l = len ? (int32_t)(((int64_t)((int32_t)tl - (int32_t)l0) << 16) / (int32_t)len) : 0;
+            r->dgain_r = len ? (int32_t)(((int64_t)((int32_t)tr - (int32_t)r0) << 16) / (int32_t)len) : 0;
+            cur_l[i] = tl; cur_r[i] = tr;
+            fl |= VF_GAIN;
+        }
+
+        if (status & CF_UPDATE_PERIOD)
+        {
+            const uint64_t d = (uint64_t)period2VoiceDelta(ch->finalPeriod);
+            r->delta_hi = (uint32_t)(d >> 32);
+            r->delta_lo = (uint32_t)d;
+            fl |= VF_DELTA;
+        }
+
+        if (status & CS_TRIGGER_VOICE)
+        {
+            const sample_t *s = ch->smpPtr;
+            int32_t loopType = GET_LOOPTYPE(s->flags), length = s->length;
+            if (s->loopLength < 1) loopType = 0;
+            if (s->dataPtr == NULL || length < 1)
+                fl |= VF_STOP;
+            else
+            {
+                const int32_t end = loopType ? s->loopStart + s->loopLength : length;
+                if (ch->smpStartPos >= end)
+                    fl |= VF_STOP;   /* 9xx past the end */
+                else
+                {
+                    r->base = (uintptr_t)s->dataPtr;
+                    r->end = end;
+                    r->loop_start = s->loopStart;
+                    r->loop_len = s->loopLength;
+                    r->pos = ch->smpStartPos;
+                    fl |= VF_TRIGGER | ((s->flags & SAMPLE_16BIT) ? VF_16BIT : 0)
+                        | (loopType == LOOP_FORWARD ? VF_LOOP_FWD : 0) | (loopType == LOOP_PINGPONG ? VF_LOOP_PP : 0);
+                }
+            }
+            if (fl & VF_STOP) { cur_l[i] = cur_r[i] = 0; }
+        }
+        r->flags = fl;
+    }
+#ifdef KG_REF
+    ft2_updateVoices();   /* the float voices of the reference mixer (it also clears the statuses) */
+#endif
+}
+
+#ifdef KG_REF
+/* host reference: the original audio callback (ticks + float mixer), 16-bit stereo into the WAV */
+void kgsdl_audio_callback(Uint8 *stream, int len);
+static FILE *wav;
+static uint32_t wav_bytes;
+static void wav_hdr(void)
+{
+    uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data";
+    uint32_t a = 36 + wav_bytes, b = wav_bytes;
+    memcpy(&h[4], &a, 4); memcpy(&h[40], &b, 4);
+    fseek(wav, 0, SEEK_SET); fwrite(h, 1, 44, wav); fseek(wav, 0, SEEK_END);
+}
+void kg_ref_wav(const char *path) { wav = fopen(path, "wb"); wav_bytes = 0; if (wav) wav_hdr(); }
+void kg_ref_wav_close(void) { if (wav) { wav_hdr(); fclose(wav); wav = 0; } }
+#endif
+
+static uint64_t smp_done;
+
+void kg_audio_poll(void)
+{
+    const uint64_t now = kg_time_us() * (OUT_HZ / 1000u) / 1000u;
+    if (smp_done == 0 || now < smp_done) smp_done = now;   /* start, or the clock was reset */
+#ifdef KG_REF
+    static int16_t buf[2 * 1024];
+    while (smp_done < now)
+    {
+        uint32_t n = (uint32_t)(now - smp_done);
+        if (n > 1024) n = 1024;
+        kgsdl_audio_callback((Uint8 *)buf, (int)(n * 4));
+        if (wav) { fwrite(buf, 4, n, wav); wav_bytes += n * 4; }
+        smp_done += n;
+    }
+#else
+    while (smp_done < now)
+    {
+        if (audio.tickSampleCounter <= 0)   /* a new replayer tick, as audioCallback */
+        {
+            replayerBusy = true;
+            if (!musicPaused)
+            {
+                if (audio.volumeRampingFlag)
+                    resetRampVolumes();
+                tickReplayer();
+                updateVoices();
+#ifdef KG_VMODEL
+                kg_vmodel_apply();
+#endif
+                if (audio.samplesPerTickInt != 0)
+                    fillVisualsSyncBuffer();
+            }
+            replayerBusy = false;
+            audio.tickSampleCounter = audio.samplesPerTickInt;
+            audio.tickSampleCounterFrac += audio.samplesPerTickFrac;
+            if (audio.tickSampleCounterFrac >= BPM_FRAC_SCALE)
+            {
+                audio.tickSampleCounterFrac &= BPM_FRAC_MASK;
+                audio.tickSampleCounter++;
+            }
+        }
+        uint64_t n = now - smp_done;
+        if (n > (uint64_t)audio.tickSampleCounter) n = (uint64_t)audio.tickSampleCounter;
+        audio.tickSampleCounter -= (int32_t)n;
+        smp_done += n;
+#ifdef KG_VMODEL
+        kg_vmodel_render((uint32_t)n);
+#endif
+    }
+#endif
+}

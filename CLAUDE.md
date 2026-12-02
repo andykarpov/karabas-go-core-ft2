@@ -21,7 +21,7 @@ ft2-clone (8bitbubsy) on a VexRiscv SoC, the sound by an RTL voice engine. Docs,
   Full newlib for rv32 (`NANO=0` default: nano memset is byte-wise, it took 69 % of the playback time).
 - `src/sim/`: `iss` (RV32IM, cache + time model of core-doom / core-maximite, idle = vsync waits not counted as
   busy, frame statistics, file table in SDRAM), `prof.py` (flat profile of `--prof`), `f0.txt` (the Ф0 scenario),
-  `run_f0.sh` (all Ф0 numbers, ~20 s; modules not in git).
+  `run_f0.sh` (all Ф0 numbers, ~80 s; modules not in git).
 - `src/tools/`: `prep.py`, `wavcmp.py` (model WAV vs reference: one gain, correlation, SNR).
 
 ## Rules of the core
