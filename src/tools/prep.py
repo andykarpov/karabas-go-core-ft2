@@ -78,6 +78,13 @@ EDITS = {
         ("\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n",
          "\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n"
          "\tconfig.specialFlags2 |= HARDWARE_MOUSE; // karabas: the cursor overlay of the video\n"),
+        # a FT2.CFG from a PC (the config on the card, Ф2) may ask for the software mouse: the board keeps its cursor
+        ("\tsetMouseShape(config.mouseType);\n\tchangeLogoType(config.id_FastLogo);",
+         "\tconfig.specialFlags2 |= HARDWARE_MOUSE; // karabas: the cursor overlay of the video, always\n"
+         "\tsetMouseShape(config.mouseType);\n\tchangeLogoType(config.id_FastLogo);"),
+        ("void cbSoftwareMouse(void)\n{\n\tconfig.specialFlags2 ^= HARDWARE_MOUSE;",
+         "void cbSoftwareMouse(void)\n{\n\tconfig.specialFlags2 &= ~HARDWARE_MOUSE; // karabas: on again below, always\n"
+         "\tconfig.specialFlags2 ^= HARDWARE_MOUSE;"),
     ],
     # sync queues of 256 ticks (4096 took 2.7 MB; our audio latency is one tick)
     "ft2_audio.h": [
