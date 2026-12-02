@@ -23,6 +23,8 @@
 #include "ft2_header.h"
 #include "ft2_replayer.h"
 #include "ft2_module_loader.h"
+#include "ft2_module_saver.h"
+#include <strings.h>
 #include "ft2_sample_ed.h"
 #include "ft2_inst_ed.h"
 #include "ft2_diskop.h"
@@ -36,6 +38,7 @@
 #include "kg_plat.h"
 
 void kg_scopes_poll(void);   /* ft2_scopes.c (prep.py) */
+void kg_wfail_poll(void);    /* syscalls.c: the message of a failed file write */
 void updateNewInstrument(void);   /* ft2_inst_ed.c */
 const char *kg_scen_path = "scen.txt";
 
@@ -103,7 +106,27 @@ static void command(char *line)
         else printf("scen: cd %s failed\n", b);
     }
     else if (!strcmp(a, "parent")) diskOpGoParent();
+    else if (!strcmp(a, "save") && sscanf(line, "%*s %63s", b) == 1)   /* the song as XM (.mod: MOD), as Disk Op */
+    {
+        size_t l = strlen(b);
+        editor.moduleSaveMode = (l > 4 && !strcasecmp(b + l - 4, ".mod")) ? 0 : 1;
+        saveMusic(b);
+    }
     else if (!strcmp(a, "nibbles")) nibblesPlay();    /* the Play button of Nibbles */
+    else if (!strcmp(a, "ptn") && sscanf(line, "%*s %63s", b) == 1)   /* pattern editor layouts (Config, Add / Sub) */
+    {
+        if (!strcmp(b, "frm")) cbConfigFramework();
+        else if (!strcmp(b, "stretch")) cbConfigPattStretch();
+        else if (!strcmp(b, "vol")) cbConfigShowVolCol();
+        else if (!strcmp(b, "chnnums")) cbConfigChanNums();
+        else if (!strcmp(b, "ch4")) rbConfigPatt4Chans();
+        else if (!strcmp(b, "ch6")) rbConfigPatt6Chans();
+        else if (!strcmp(b, "ch8")) rbConfigPatt8Chans();
+        else if (!strcmp(b, "ch12")) rbConfigPatt12Chans();
+        else if (!strcmp(b, "add")) pbAddChan();
+        else if (!strcmp(b, "sub")) pbSubChan();
+        else printf("scen: ptn %s?\n", b);
+    }
     else if (!strcmp(a, "play")) startPlaying(PLAYMODE_SONG, 0);
     else if (!strcmp(a, "stop")) stopPlaying();
     else if (!strcmp(a, "key") && sscanf(line, "%*s %63s", b) == 1)
@@ -117,6 +140,19 @@ static void command(char *line)
         resume_at = frame + 1;
     }
     else if (!strcmp(a, "move") && sscanf(line, "%*s %d %d", &x0, &y0) == 2) { mx = x0; my = y0; kgsdl_mouse(mx, my, 0); }
+    else if (!strcmp(a, "text"))   /* the rest of the line as typed text (UTF-8: one event a character) */
+    {
+        const char *t = strstr(line, "text") + 4;
+        if (*t == ' ') t++;
+        while (*t && *t != '\n' && *t != '\r')
+        {
+            SDL_Event e; memset(&e, 0, sizeof e);
+            e.type = SDL_TEXTINPUT;
+            int k = 0;
+            do e.text.text[k++] = *t++; while ((*t & 0xC0) == 0x80 && k < 4);
+            kgsdl_push(&e);
+        }
+    }
     else if (!strcmp(a, "click") && sscanf(line, "%*s %d %d", &x0, &y0) == 2)
     {
         mx = x0; my = y0; kgsdl_mouse(mx, my, SDL_BUTTON_LMASK);
@@ -135,10 +171,14 @@ static void command(char *line)
         if (!strcmp(b, "smped")) showSampleEditor();
         else if (!strcmp(b, "insted")) showInstEditor();
         else if (!strcmp(b, "diskop")) showDiskOpScreen();
-        else if (!strcmp(b, "patted")) { hideSampleEditor(); hideInstEditor(); }
+        else if (!strcmp(b, "patted")) {   /* back to the pattern editor (the Exit buttons; hide* left it unshown) */
+            if (ui.sampleEditorShown) exitSampleEditor();
+            if (ui.instEditorShown) exitInstEditor();
+        }
         else if (!strcmp(b, "config")) showConfigScreen();
         else if (!strcmp(b, "about")) showAboutScreen();
         else if (!strcmp(b, "nibbles")) showNibblesScreen();
+        else if (!strcmp(b, "extpat")) togglePatternEditorExtended();   /* the extended pattern editor on / off */
         else printf("scen: show %s?\n", b);
     }
     else if (!strcmp(a, "instr") && sscanf(line, "%*s %d", &n) == 1)
@@ -163,6 +203,7 @@ void kg_frame_hook(void)
     frame++;
     kg_audio_poll();
     kg_scopes_poll();
+    kg_wfail_poll();
 
     if (key_up_sc >= 0 && frame >= resume_at) { ev_key(SDL_KEYUP, key_up_sc, key_up_sym); key_up_sc = -1; kgsdl_mods(0); }
     if (btn_up && frame >= resume_at) { kgsdl_mouse(mx, my, 0); ev_button(SDL_MOUSEBUTTONUP, mx, my); btn_up = 0; }

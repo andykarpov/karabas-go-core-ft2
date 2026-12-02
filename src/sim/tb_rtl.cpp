@@ -14,7 +14,7 @@
 // table: the firmware takes the input of the board (kg_board.c), not a scenario.
 //
 // usage: tb_rtl ft2.bin [--file name=path ...] [--max Mcycles] [--frames N] [--shot f.ppm] [--sram f.bin]
-//        [--mouse ...] [--key ...] [--board] [--sd img]
+//        [--mouse ...] [--key ...] [--board] [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // --sd img: the SD2 card (sdcard.h, the same model as the ISS) at the SPI pins of the SoC.
 #include <cstdio>
 #include <cstdlib>
@@ -45,9 +45,15 @@ int main(int argc, char **argv) {
     std::vector<std::pair<std::string, std::string>> files;
     bool board = false;
     SdCard sdc; SdPins sdp; sdp.sd = &sdc;
+    const char *sd_out = nullptr;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--board")) board = true;
         else if (!strcmp(argv[i], "--sd")) { if (!sdc.load(argv[++i])) return 2; }
+        else if (!strcmp(argv[i], "--sd-out")) sd_out = argv[++i];
+        else if (!strcmp(argv[i], "--sd-err")) sdc.err_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-werr")) sdc.werr_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-die")) sdc.die_after = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-nocrc")) sdc.no_crc = true;
         else if (!strcmp(argv[i], "--frames")) stop_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_cycles = strtoull(argv[++i], 0, 10) * 1000000ull;
         else if (!strcmp(argv[i], "--shot")) shot = argv[++i];
@@ -221,8 +227,7 @@ int main(int argc, char **argv) {
         fclose(pp);
     }
     if (sram_path) { FILE *q = fopen(sram_path, "wb"); fwrite(&sram[fb_pix], 1, 632 * 400, q); fclose(q); }
-    if (sdc.present) printf("\nSD cmds %llu reads %llu writes %llu", (unsigned long long)sdc.cmds,
-                            (unsigned long long)sdc.reads, (unsigned long long)sdc.writes);
+    if (sdc.present) { printf("\n"); fflush(stdout); sdc.report(stdout); if (sd_out) sdc.save(sd_out); }
     printf("\nEND cycles %llu (%.1f ms) frames %d sdram errors %d sync errors %d\n", (unsigned long long)cyc, cyc / 75000.0, frames, errors, sync_err);
     t->final();
     delete t;

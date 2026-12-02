@@ -27,5 +27,12 @@ void kg_frame_hook(void);
 /* the bench (a scenario file) or the board (kg_board.c: the keyboard and the mouse of kg_mcu2) */
 int kg_bench(void);
 void kg_board_input(void);
+void kg_board_mouse_move(void);       /* the board: only the position (a long file operation, kg_busy.c) */
+void kg_cursor_update(void);          /* rv32: the hardware cursor to the mouse position (kg_present does it) */
+/* the progress window of the long file operations (kg_busy.c, rv32: syscalls.c calls it) */
+void kg_busy_open(int id, const char *path, int writing, uint32_t size);
+void kg_busy_step(int id, uint32_t pos);
+void kg_busy_close(int id);
+void kg_busy_hide(void);
 /* the audio driver (kg_drv.c): run the replayer ticks that are due by now */
 void kg_audio_poll(void);

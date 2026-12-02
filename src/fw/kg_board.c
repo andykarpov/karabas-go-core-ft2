@@ -152,6 +152,19 @@ static void mouse(void)
     }
 }
 
+/* a long file operation (kg_busy.c): the cursor follows the mouse; the buttons are left for mouse() at the next
+   frame (their state, not their events: mb unchanged) */
+void kg_board_mouse_move(void)
+{
+    const uint32_t m = MMIO_MOUSE;
+    const int dx = (int32_t)(m << 20) >> 20, dy = (int32_t)(m << 8) >> 20;
+    if (!dx && !dy) return;
+    mx += dx; my += dy;
+    if (mx < 0) mx = 0; else if (mx >= SCREEN_W) mx = SCREEN_W - 1;
+    if (my < 0) my = 0; else if (my >= SCREEN_H) my = SCREEN_H - 1;
+    kgsdl_mouse(mx, my, ((mb & 1) ? SDL_BUTTON_LMASK : 0) | ((mb & 2) ? SDL_BUTTON_RMASK : 0) | ((mb & 4) ? SDL_BUTTON(SDL_BUTTON_MIDDLE) : 0));
+}
+
 void kg_board_input(void)
 {
     keyboard();

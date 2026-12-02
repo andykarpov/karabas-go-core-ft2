@@ -23,6 +23,33 @@ EDITS = {
          "\tkg_frame_hook(); // karabas:\n\teditor.framesPassed++;\n"),
         ("video.frameBuffer = (uint32_t *)malloc(SCREEN_W * SCREEN_H * sizeof (uint32_t));",
          "video.frameBuffer = kg_fb_alloc(SCREEN_W * SCREEN_H * sizeof (uint32_t)); // karabas:"),
+        # the pattern editor drawn into a shadow in the SDRAM and copied in one pass (kg_pat.c: no flicker)
+        ("\t\tif (ui.patternEditorShown)\n\t\t\twritePattern(editor.row, editor.editPattern);\n",
+         "\t\tif (ui.patternEditorShown)\n\t\t{ // karabas: kg_pat.c\n\t\t\tkg_pat_begin();\n"
+         "\t\t\twritePattern(editor.row, editor.editPattern);\n\t\t\tkg_pat_end();\n\t\t}\n"),
+    ],
+    # WAV export: the float mixer of ft2-clone in software (no FPU, the board mixes in RTL): a song would take tens
+    # of minutes with the screen frozen; refused with a message
+    "ft2_wav_renderer.c": [
+        ("void pbWavRender(void)\n{\n",
+         "void pbWavRender(void)\n{\n"
+         "\tokBox(0, \"System message\", \"WAV export is not available on this board.\", NULL); return; // karabas\n"),
+    ],
+    # the "threads" of ft2-clone (load / save) run in the main loop here: okBoxThreadSafe would wait for the main
+    # loop to show its box forever (a save error hung the board); show it at once
+    "ft2_sysreqs.c": [
+        # a message of ft2-clone itself: the one of a failed file write (syscalls.c) is not shown on top of it
+        ("int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
+         "int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
+         "\tkg_wfail_pending = 0; // karabas: syscalls.c\n\tkg_busy_hide(); // karabas: the progress window (kg_busy.c) off\n"),
+        ("int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
+         "int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
+         "\treturn okBox(type, headline, text, checkBoxCallback); // karabas: no threads\n"),
+    ],
+    # leaving the extended pattern editor: the paged area of kg_pat.c shrinks before the top screens are drawn
+    "ft2_pattern_ed.c": [
+        ("void exitPatternEditorExtended(void)\n{\n",
+         "void exitPatternEditorExtended(void)\n{\n\tkg_pat_raise(173); // karabas: kg_pat.c\n"),
     ],
     # the scopes are updated from the frame hook (kg_scopes_poll) instead of their own 64 Hz thread
     "scopes/ft2_scopes.c": [
@@ -39,6 +66,11 @@ EDITS = {
          "SDL_CreateThread(kg_scope_stub, \"scope thread\", NULL); // karabas:"),
     ],
     # the voice engine takes the voices (kg_drv.c updateVoices); the float voices stay for the host reference
+    # the scope samples in fixed point (Ф2): kg_scope_fx.h replaces the float macros of ft2_scope_macros.h
+    "scopes/ft2_scopedraw.c": [
+        ('#include "ft2_scope_macros.h"\n',
+         '#include "ft2_scope_macros.h"\n#include "kg_scope_fx.h" // karabas: the scope samples in fixed point\n'),
+    ],
     "ft2_audio.c": [
         ("static voice_t voice[MAX_CHANNELS * 2];", "voice_t voice[MAX_CHANNELS * 2]; // karabas: not static (scope volume)"),
         ("void updateVoices(void)\n{", "void ft2_updateVoices(void) // karabas: renamed, kg_drv.c has updateVoices\n{"),
@@ -55,8 +87,22 @@ EDITS = {
         ("\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n",
          "\tmemcpy(configBuffer, defConfigData, CONFIG_FILE_SIZE);\n\tloadConfigFromBuffer(true);\n"
          "\tconfig.specialFlags2 |= HARDWARE_MOUSE; // karabas: the cursor overlay of the video\n"),
+        # a FT2.CFG from a PC (the config on the card, Ф2) may ask for the software mouse: the board keeps its cursor
+        ("\tsetMouseShape(config.mouseType);\n\tchangeLogoType(config.id_FastLogo);",
+         "\tconfig.specialFlags2 |= HARDWARE_MOUSE; // karabas: the cursor overlay of the video, always\n"
+         "\tsetMouseShape(config.mouseType);\n\tchangeLogoType(config.id_FastLogo);"),
+        ("void cbSoftwareMouse(void)\n{\n\tconfig.specialFlags2 ^= HARDWARE_MOUSE;",
+         "void cbSoftwareMouse(void)\n{\n\tconfig.specialFlags2 &= ~HARDWARE_MOUSE; // karabas: on again below, always\n"
+         "\tconfig.specialFlags2 ^= HARDWARE_MOUSE;"),
     ],
     # sync queues of 256 ticks (4096 took 2.7 MB; our audio latency is one tick)
+    # the sample data at an even address: 15 put every 16-bit sample at an odd one, and VexRiscv traps on each
+    # misaligned access (kg_trap.c, ~250 clocks): a 6 MB module of 16-bit samples loaded in 19 s instead of 3
+    # (delta2Samp), saves, scopes and the sample editor alike. 16: left 14 bytes (7 taps of 16 bit), right 16.
+    "ft2_header.h": [
+        ("#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+1)",
+         "#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+2) // karabas: even (was +1: odd 16-bit samples trap on rv32)"),
+    ],
     "ft2_audio.h": [
         ("#define SYNC_QUEUE_LEN 4095", "#define SYNC_QUEUE_LEN 255 // karabas: was 4095"),
     ],

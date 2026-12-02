@@ -13,11 +13,11 @@ ft2-clone (8bitbubsy) on a VexRiscv SoC, the sound by an RTL voice engine. Docs,
 - `upstream/ft2-clone`: submodule (BSD-3; its graphics are CC BY-NC-SA 4.0). Never edited: `src/tools/prep.py`
   copies `src/` into `build/ft2src` and applies the karabas edits (each must match exactly once, or prep fails).
 - `src/fw/`: the port. `sdl/SDL2/*.h` + `kgsdl.c` = the SDL2 subset ft2-clone uses; `kg_plat.h` = the platform
-  (host `kg_host.c`, ISS `kg_rv32.c` + `syscalls.c` + `crt0.S` + `link.ld`); `kg_drv.c` = the replayer ticks by the
+  (host `kg_host.c`, ISS `kg_rv32.c` + `syscalls.c` + `crt0.S` + `link.ld`); `kg_pat.c` = the pattern editor in the hidden SRAM page (no flicker); `kg_scope_fx.h` = the scope macros in fixed point (after the original header); `kg_busy.c` = the progress window of long file operations; `kg_drv.c` = the replayer ticks by the
   48 kHz sample clock and `updateVoices` -> voice engine registers (`kg_vmix.h`); `kg_vmodel.c` = host C model of
   the voice engine (WAV + SDRAM read statistics); `kg_scen.c` = the bench scenario (frame hook);
   `compat/kg_port.h` is included in front of every ft2-clone file. Files: `syscalls.c` -> the FAT of the SD2 card
-  (`kg_fs.c` + `fatfs/` + `kg_diskio.c` + `kg_sd.c`, SPI of xdemax, read only in Ф1), else the file table of the sims.
+  (`kg_fs.c` + `fatfs/` + `kg_diskio.c` + `kg_sd.c`, SPI of xdemax; writes since Ф2: CRC both ways + read back, `src/sim/test_sdwrite.sh` / `test_sdcut.sh`), else the file table of the sims.
   `make host | ref | rv32` (nice, -j 3) -> `build/{host,ref,rv32}`; `ref` = the original float mixer (reference WAV).
   Full newlib for rv32 (`NANO=0` default: nano memset is byte-wise, it took 69 % of the playback time).
 - `src/sim/`: `iss` (RV32IM, cache + time model of core-doom / core-maximite, idle = vsync waits not counted as

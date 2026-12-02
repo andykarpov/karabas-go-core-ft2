@@ -1,3 +1,6 @@
+#include <map>
+#include <vector>
+#include <algorithm>
 // Ф0 RV32IM ISS for the ft2-clone bench (decoder and cache / time model from core-maximite / core-doom iss.cpp).
 // Memory: SRAM 4 MB at 0x00000000, SDRAM 32 MB at 0x10000000, MMIO at 0x80000000 (uncached).
 // Cache model as VexRiscv: I$ / D$ of 32-byte lines (1 way = direct-mapped, as the VexRiscv we build; more = LRU
@@ -10,7 +13,7 @@
 //
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
-//            [--sd img]
+//            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
@@ -19,7 +22,8 @@
 //   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
 //   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
-//   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles.
+//   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles. 0x30 PAGE_W / 0x34 PAGE_V: the SRAM
+//   pages of the frame window (a second SRAM image; the shot follows PAGE_V).
 // Files: --file name=path puts the file into SDRAM from 0x11800000; the table at 0x11f00000:
 //   64 entries of { char name[56]; uint32 addr; uint32 size } (name "" = end).
 #include <cstdio>
@@ -34,6 +38,11 @@ static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE
 static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
 static std::vector<uint8_t> sram(SRAM_SIZE + 8), sdram(SDRAM_SIZE + 8);
 static SdCard sd;
+static const char *sd_out = nullptr;
+// SRAM pages (ft2_sram / ft2_video, src/fw/kg_pat.c): window accesses at and above pg_thr go to page pg_w
+static std::vector<uint8_t> sram2(SRAM_SIZE + 8);
+static uint32_t pg_w = 0, pg_thr = 0xffffffffu, pg_v = 0, pg_row = 400;
+static inline uint8_t *page(uint32_t a, int reg, uint8_t *p) { return (reg == 0 && pg_w && a >= pg_thr) ? &sram2[a] : p; }
 static inline uint8_t *host(uint32_t a, int &reg) {
     if (a < SRAM_SIZE) { reg = 0; return &sram[a]; }
     if (a - SDRAM_BASE < SDRAM_SIZE) { reg = 1; return &sdram[a - SDRAM_BASE]; }
@@ -83,6 +92,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--prof")) prof = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--shotdir")) shotdir = argv[++i];
         else if (!strcmp(argv[i], "--sd")) { if (!sd.load(argv[++i])) return 2; }
+        else if (!strcmp(argv[i], "--sd-out")) sd_out = argv[++i];
+        else if (!strcmp(argv[i], "--sd-err")) sd.err_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-werr")) sd.werr_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-die")) sd.die_after = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--sd-nocrc")) sd.no_crc = true;
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
@@ -122,8 +136,10 @@ int main(int argc, char **argv) {
     uint32_t us_hi_latch = 0;
     uint64_t frames_waited = 0;
     uint64_t misal = 0;                      // misaligned accesses (the trap of kg_trap.c on the board)
+    std::map<uint32_t, uint64_t> misal_pc;   // by the pc of the access (the top ones printed at the end)
     const double MISAL_CYCLES = 250;         // its cost: 64 register saves / loads + decode + byte accesses
-    double spi_cyc = 0;                      // SPI bytes (the CPU polls the busy bit)
+    double spi_cyc = 0;                      // SPI: the cycles the CPU waited for a byte (polling the busy bit)
+    double spi_done = 0; uint64_t spi_lost = 0;                     // when the byte in flight is done (now_cycles): work meanwhile is free
     uint32_t spi_rd = 0xff, spi_cs = 15, spi_div = 2;
     double wstall = 0;                       // write FIFO: stall cycles; done times of the stores in it (a ring)
     std::vector<double> wq(wfifo ? wfifo : 1, 0.0); uint32_t wq_head = 0; double wq_last = 0;
@@ -155,7 +171,7 @@ int main(int argc, char **argv) {
         fr_sum = fr_max = 0; fr_n = fr_over = 0;
     };
     auto ld = [&](uint32_t a, int sz) -> uint32_t {
-        if (a & (sz - 1)) misal++;   // VexRiscv traps: kg_trap.c emulates it (counted, MISAL_CYCLES each)
+        if (a & (sz - 1)) { misal++; misal_pc[pc]++; }   // VexRiscv traps: kg_trap.c emulates it (MISAL_CYCLES each)
         if (a & 0x80000000u) {
             switch (a & 0xfff) {
             case 0x0c: return (uint32_t)(uint64_t)busy();
@@ -163,7 +179,7 @@ int main(int argc, char **argv) {
             case 0x44: return us_hi_latch;
             case 0x14: return 0xffffffffu;
             case 0x2c: return (uint32_t)frames_waited;
-            case 0x60: return spi_rd;
+            case 0x60: { double t = now_cycles(); if (t < spi_done) spi_cyc += spi_done - t; return spi_rd; }
             case 0x64: return spi_cs;
             case 0x68: return spi_div;
             }
@@ -171,13 +187,14 @@ int main(int argc, char **argv) {
         }
         uint8_t *p = host(a, reg);
         if (!p) bad("load from", a);
+        p = page(a, reg, p);
         if (dc.miss(a)) tot.dm[reg]++;
         uint32_t v = 0;
         memcpy(&v, p, sz);
         return v;
     };
     auto st = [&](uint32_t a, uint32_t v, int sz) {
-        if (a & (sz - 1)) misal++;
+        if (a & (sz - 1)) { misal++; misal_pc[pc]++; }
         if (a & 0x80000000u) {
             if ((a & 0xf000) == 0x1000) { tot.vreg++; return; }
             uint32_t o = a & 0xfff;
@@ -185,9 +202,15 @@ int main(int argc, char **argv) {
             else if (o == 0x04) print_mark(v);
             else if (o == 0x08) { exit_code = (int)v; done = true; }
             else if (o == 0x48) tot.idle += (double)v * mhz;
-            else if (o == 0x60) { spi_rd = sd.xfer((uint8_t)v); spi_cyc += 16.0 * (spi_div + 1); }
+            else if (o == 0x60) {
+                // spi_master ignores a write while busy: the firmware must poll first (counted, the byte lost)
+                if (now_cycles() < spi_done) spi_lost++;
+                else { spi_rd = sd.xfer((uint8_t)v); spi_done = now_cycles() + 16.0 * (spi_div + 1) + 2; }
+            }
             else if (o == 0x64) { spi_cs = v & 15; sd.select(!(spi_cs & 1)); }
             else if (o == 0x68) spi_div = v & 0xffff;
+            else if (o == 0x30) { pg_w = v >> 31; pg_thr = v & 0x3ffffcu; }
+            else if (o == 0x34) { pg_v = v >> 31; pg_row = v & 0x1ff; }
             else if (o == 0x50) {
                 double b = busy(), fb_ = b - fr_last; fr_last = b;
                 fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
@@ -204,7 +227,7 @@ int main(int argc, char **argv) {
                 FILE *pp = fopen(p.c_str(), "wb");
                 if (pp) {
                     fprintf(pp, "P6\n632 400\n255\n");
-                    for (int i = 0; i < 632 * 400; i++) { uint32_t c; memcpy(&c, host(fb + i * 4, reg), 4); fputc((c >> 16) & 255, pp); fputc((c >> 8) & 255, pp); fputc(c & 255, pp); }
+                    for (int i = 0; i < 632 * 400; i++) { uint32_t c; uint32_t fa = fb + i * 4; uint8_t *q = host(fa, reg); if (pg_v && i / 632 >= (int)pg_row) q = &sram2[fa]; memcpy(&c, q, 4); fputc((c >> 16) & 255, pp); fputc((c >> 8) & 255, pp); fputc(c & 255, pp); }
                     fclose(pp);
                     printf("shot %s\n", p.c_str());
                 }
@@ -213,6 +236,7 @@ int main(int argc, char **argv) {
         }
         uint8_t *p = host(a, reg);
         if (!p) bad("store to", a);
+        p = page(a, reg, p);
         tot.st[reg]++;
         if (wfifo && reg == 0) {
             double t = busy() + tot.idle;
@@ -322,8 +346,15 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
     if (prof) fclose(prof);
-    if (sd.present) fprintf(stderr, "SD cmds %llu reads %llu writes %llu spi %.1f ms\n", (unsigned long long)sd.cmds,
-                            (unsigned long long)sd.reads, (unsigned long long)sd.writes, spi_cyc / (mhz * 1000.0));
+    if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi wait %.1f ms, bytes lost (written while busy) %llu\n", spi_cyc / (mhz * 1000.0), (unsigned long long)spi_lost); }
+    if (sd.present && sd_out && !sd.save(sd_out)) return 2;
+    if (misal > 10000) {   // where (addr2line -e ft2.elf)
+        std::vector<std::pair<uint64_t, uint32_t>> v;
+        for (auto &e : misal_pc) v.push_back({e.second, e.first});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t k = 0; k < v.size() && k < 6; k++)
+            fprintf(stderr, "MISALIGNED pc %08x %llu\n", v[k].second, (unsigned long long)v[k].first);
+    }
     fprintf(stderr, "END misaligned %llu instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
            (unsigned long long)misal, (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",
            (unsigned long long)tot.im[0], (unsigned long long)tot.im[1], (unsigned long long)tot.dm[0], (unsigned long long)tot.dm[1],

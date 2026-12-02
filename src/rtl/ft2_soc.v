@@ -32,6 +32,9 @@
      50 W  FRAME_WAIT: the write is acked at the end of the next picture
      54 W  VBASE: the halfword address of the picture in the SRAM (ft2_video)
      58 W  CURSOR: bit 31 shown, 26..16 y, 10..0 x (signed: the top left of the 32 x 32 cursor in the picture)
+     30 W  PAGE_W: bit 31 the SRAM page of the CPU accesses to the window words >= bits 21..2 (ft2_sram)
+     34 W  PAGE_V: bit 31 the SRAM page the video shows for the rows >= bits 8..0 (ft2_video)
+           (Ф2: the pattern editor drawn into the hidden page, then shown: src/fw/kg_pat.c)
      60 W  SPI_DATA: a byte to send (starts it; ignored while busy)  R: bit 8 busy, 7..0 the byte received
      64 W  SPI_CS: the chip selects, active low (bit 0 = the SD2 card)  R: them
      68 W  SPI_DIV: the half period of SCK in clocks (75 MHz / (2 * (DIV + 1)))  R: it
@@ -98,6 +101,8 @@ module ft2_soc #(
 	output reg signed [10:0] cur_x = 11'sd0,
 	output reg signed [10:0] cur_y = 11'sd0,
 	output reg cur_on = 1'b0,
+	output reg vpage = 1'b0,
+	output reg [8:0] vpage_row = 9'd400,
 	input wire frame_t,
 
 	// the SPI bus: the SD2 card (spi_master.v)
@@ -235,12 +240,16 @@ ft2_sdram #(.INIT_CLOCKS(SDRAM_INIT_CLOCKS)) sdram (
 
 // ------------------------------------------------------------------ SRAM: the frame window
 
+reg wpage = 1'b0;
+reg [21:2] page_thr = 20'hFFFFF;
+
 wire sr_ack;
 wire [31:0] sr_dat;
 ft2_sram sram (
 	.clk(clk),
 	.wb_cyc(d_req & d_sr & ~cpu_reset), .wb_stb(d_req & d_sr & ~cpu_reset), .wb_we(d_we), .wb_sel(d_sel),
 	.wb_adr(d_adr[19:0]), .wb_cti(d_cti), .wb_dat_i(d_dat_o), .wb_dat_o(sr_dat), .wb_ack(sr_ack),
+	.wpage(wpage), .page_thr(page_thr),
 	.pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa),
 	.vid_wd(vid_wd), .vid_busy(vid_busy),
@@ -368,6 +377,8 @@ always @(posedge clk) begin
 					8'h50: begin io_ack <= 1'b0; fw_on <= 1'b1; end
 					8'h54: vbase <= d_dat_o[20:0];
 					8'h58: begin cur_on <= d_dat_o[31]; cur_y <= d_dat_o[26:16]; cur_x <= d_dat_o[10:0]; end
+					8'h30: begin wpage <= d_dat_o[31]; page_thr <= d_dat_o[21:2]; end
+					8'h34: begin vpage <= d_dat_o[31]; vpage_row <= d_dat_o[8:0]; end
 					8'h60: begin spi_wr_dat <= 1'b1; spi_wd <= d_dat_o[15:0]; end
 					8'h64: begin spi_wr_cs <= 1'b1; spi_wd <= d_dat_o[15:0]; spi_cs_r <= d_dat_o[3:0]; end
 					8'h68: begin spi_wr_div <= 1'b1; spi_wd <= d_dat_o[15:0]; spi_div_r <= d_dat_o[15:0]; end

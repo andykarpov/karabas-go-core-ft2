@@ -28,6 +28,8 @@ module ft2_video (
 	input wire [15:0] vid_wd,
 	input wire vid_busy,
 	input wire [20:0] vbase,                   // halfword address of row 0 (clk_sys)
+	input wire vpage,                          // rows >= vpage_row from SRAM page 1 (+0x80000 halfwords), clk_sys
+	input wire [8:0] vpage_row,
 	input wire show,                           // clk_sys
 	input wire pal_we,                         // clk_sys
 	input wire [7:0] pal_a,
@@ -87,7 +89,7 @@ always @(posedge clk_sys) begin
 	if (req_s != req_p) begin
 		// req_row is stable: it changed with the toggle two clk_sys syncs ago
 		buf_w <= req_row[0];
-		vid_adr <= vbase + { 12'd0, req_row } * 21'd316;
+		vid_adr <= vbase + { 12'd0, req_row } * 21'd316 + ((vpage && req_row >= vpage_row) ? 21'h80000 : 21'd0);
 		vid_req <= 1'b1;
 	end
 end

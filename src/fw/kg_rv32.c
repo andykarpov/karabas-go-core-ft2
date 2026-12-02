@@ -31,7 +31,11 @@ void kg_present(const uint32_t *fb)
     for (int i = 0; i < PAL_NUM; i++)
         if ((video.palette[i] & 0xFFFFFF) != shadow[i]) MMIO_PAL(i) = shadow[i] = video.palette[i] & 0xFFFFFF;
 
-    /* the hardware cursor: its image when it changes, its top left = the mouse position - the hot spot */
+    kg_cursor_update();
+}
+/* the hardware cursor: its image when it changes, its top left = the mouse position - the hot spot */
+void kg_cursor_update(void)
+{
     static uint32_t last_gen = 0xFFFFFFFFu;
     int hx = 0, hy = 0, mx, my;
     uint32_t gen;
