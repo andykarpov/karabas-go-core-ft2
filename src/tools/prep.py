@@ -96,6 +96,13 @@ EDITS = {
          "\tconfig.specialFlags2 ^= HARDWARE_MOUSE;"),
     ],
     # sync queues of 256 ticks (4096 took 2.7 MB; our audio latency is one tick)
+    # the sample data at an even address: 15 put every 16-bit sample at an odd one, and VexRiscv traps on each
+    # misaligned access (kg_trap.c, ~250 clocks): a 6 MB module of 16-bit samples loaded in 19 s instead of 3
+    # (delta2Samp), saves, scopes and the sample editor alike. 16: left 14 bytes (7 taps of 16 bit), right 16.
+    "ft2_header.h": [
+        ("#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+1)",
+         "#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+2) // karabas: even (was +1: odd 16-bit samples trap on rv32)"),
+    ],
     "ft2_audio.h": [
         ("#define SYNC_QUEUE_LEN 4095", "#define SYNC_QUEUE_LEN 255 // karabas: was 4095"),
     ],

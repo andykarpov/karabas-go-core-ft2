@@ -1,3 +1,6 @@
+#include <map>
+#include <vector>
+#include <algorithm>
 // Ф0 RV32IM ISS for the ft2-clone bench (decoder and cache / time model from core-maximite / core-doom iss.cpp).
 // Memory: SRAM 4 MB at 0x00000000, SDRAM 32 MB at 0x10000000, MMIO at 0x80000000 (uncached).
 // Cache model as VexRiscv: I$ / D$ of 32-byte lines (1 way = direct-mapped, as the VexRiscv we build; more = LRU
@@ -133,6 +136,7 @@ int main(int argc, char **argv) {
     uint32_t us_hi_latch = 0;
     uint64_t frames_waited = 0;
     uint64_t misal = 0;                      // misaligned accesses (the trap of kg_trap.c on the board)
+    std::map<uint32_t, uint64_t> misal_pc;   // by the pc of the access (the top ones printed at the end)
     const double MISAL_CYCLES = 250;         // its cost: 64 register saves / loads + decode + byte accesses
     double spi_cyc = 0;                      // SPI: the cycles the CPU waited for a byte (polling the busy bit)
     double spi_done = 0; uint64_t spi_lost = 0;                     // when the byte in flight is done (now_cycles): work meanwhile is free
@@ -167,7 +171,7 @@ int main(int argc, char **argv) {
         fr_sum = fr_max = 0; fr_n = fr_over = 0;
     };
     auto ld = [&](uint32_t a, int sz) -> uint32_t {
-        if (a & (sz - 1)) misal++;   // VexRiscv traps: kg_trap.c emulates it (counted, MISAL_CYCLES each)
+        if (a & (sz - 1)) { misal++; misal_pc[pc]++; }   // VexRiscv traps: kg_trap.c emulates it (MISAL_CYCLES each)
         if (a & 0x80000000u) {
             switch (a & 0xfff) {
             case 0x0c: return (uint32_t)(uint64_t)busy();
@@ -190,7 +194,7 @@ int main(int argc, char **argv) {
         return v;
     };
     auto st = [&](uint32_t a, uint32_t v, int sz) {
-        if (a & (sz - 1)) misal++;
+        if (a & (sz - 1)) { misal++; misal_pc[pc]++; }
         if (a & 0x80000000u) {
             if ((a & 0xf000) == 0x1000) { tot.vreg++; return; }
             uint32_t o = a & 0xfff;
@@ -344,6 +348,13 @@ int main(int argc, char **argv) {
     if (prof) fclose(prof);
     if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi wait %.1f ms, bytes lost (written while busy) %llu\n", spi_cyc / (mhz * 1000.0), (unsigned long long)spi_lost); }
     if (sd.present && sd_out && !sd.save(sd_out)) return 2;
+    if (misal > 10000) {   // where (addr2line -e ft2.elf)
+        std::vector<std::pair<uint64_t, uint32_t>> v;
+        for (auto &e : misal_pc) v.push_back({e.second, e.first});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t k = 0; k < v.size() && k < 6; k++)
+            fprintf(stderr, "MISALIGNED pc %08x %llu\n", v[k].second, (unsigned long long)v[k].first);
+    }
     fprintf(stderr, "END misaligned %llu instr %llu busy %.0f idle %.0f ms %.3f exit %d%s im %llu/%llu dm %llu/%llu st %llu/%llu (sram/sdram) I$ %u D$ %u ways %u\n",
            (unsigned long long)misal, (unsigned long long)ninstr, busy(), tot.idle, now_cycles() / (mhz * 1000.0), exit_code, done ? "" : " (max)",
            (unsigned long long)tot.im[0], (unsigned long long)tot.im[1], (unsigned long long)tot.dm[0], (unsigned long long)tot.dm[1],
