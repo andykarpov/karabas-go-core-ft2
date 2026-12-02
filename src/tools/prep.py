@@ -39,6 +39,10 @@ EDITS = {
     "ft2_audio.c": [
         ("static voice_t voice[MAX_CHANNELS * 2];", "voice_t voice[MAX_CHANNELS * 2]; // karabas: not static (scope volume)"),
         ("void updateVoices(void)\n{", "void ft2_updateVoices(void) // karabas: renamed, kg_drv.c has updateVoices\n{"),
+        # stopVoice() clears the voices directly (stop, song load, sample free, audio reset): the engine stops at once
+        ("\tv = &voice[i];\n\tmemset(v, 0, sizeof (voice_t));\n\tv->panning = 128;\n\n\t// clear \"fade out\" voice too",
+         "\tkg_stop_voice(i); // karabas: immediate, not at the tick boundary\n"
+         "\tv = &voice[i];\n\tmemset(v, 0, sizeof (voice_t));\n\tv->panning = 128;\n\n\t// clear \"fade out\" voice too"),
         ("static void fillVisualsSyncBuffer(void)", "void fillVisualsSyncBuffer(void) // karabas: not static"),
         ("static void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix)",
          "void doChannelMixing(int32_t bufferPosition, int32_t samplesToMix) // karabas: not static"),

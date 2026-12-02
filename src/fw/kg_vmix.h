@@ -33,6 +33,11 @@ typedef struct {
     uint32_t ramp;               /* samples of the ramp (0 = jump to the target) */
 } kg_vreg_t;
 
+/* immediate stop (not latched to the tick boundary): write the channel number; the engine silences the channel
+   and its fade-out voice and drops the flags pending for it. ft2-clone stopVoice(): stop, song load, sample
+   free / edit, audio reset; the sample memory may be freed right after the write. */
+#define KG_VSTOP_OFS 0x800u
+
 /* the registers: Ф0 = a memory array (the ISS counts the writes as uncached stores) */
 #ifdef KG_RV32
 #define KG_VREGS ((volatile kg_vreg_t *)0x80001000u)

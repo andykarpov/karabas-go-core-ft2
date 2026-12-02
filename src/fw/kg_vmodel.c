@@ -23,7 +23,7 @@ typedef struct {
 static mvoice_t mv[NV];
 static uint32_t quick_ramp = 240;     /* 5 ms at 48 kHz (ft2-clone quickVolRampSamples) */
 static int line_bits = 4;             /* 16-byte bursts: 8 16-bit words */
-static uint64_t n_out, n_fetch, n_voice_smp, win_fetch, win_max, win_n, active_max;
+static uint64_t n_stops, n_trig16, n_trigpp, n_trig, n_out, n_fetch, n_voice_smp, win_fetch, win_max, win_n, active_max;
 static FILE *wav;
 static uint32_t wav_bytes;
 
@@ -57,6 +57,7 @@ void kg_vmodel_apply(void)
         if (f & VF_STOP) v->on = 0;
         if (f & VF_TRIGGER)
         {
+            n_trig++; n_trig16 += !!(f & VF_16BIT); n_trigpp += !!(f & VF_LOOP_PP);
             v->on = 1; v->is16 = !!(f & VF_16BIT); v->loop = (f & VF_LOOP_FWD) ? 1 : (f & VF_LOOP_PP) ? 2 : 0;
             v->back = 0; v->base = r->base; v->end = r->end; v->ls = r->loop_start; v->ll = r->loop_len;
             v->pos = r->pos; v->frac = 0; v->line_tag = 0;
@@ -73,6 +74,12 @@ void kg_vmodel_apply(void)
         }
         r->flags = 0;
     }
+}
+
+void kg_vmodel_stop(int32_t i)
+{
+    mv[i].on = mv[KG_VOICES + i].on = 0;
+    n_stops++;
 }
 
 static inline int32_t tap(const mvoice_t *v, int32_t idx)
@@ -157,4 +164,6 @@ void kg_vmodel_report(void)
     printf("VMODEL %.2f s: line %d B, voice-samples/out %.2f, reads/out avg %.3f, worst 1 ms %.3f (%llu reads), active max %llu\n",
            n_out / 48000.0, 1 << line_bits, (double)n_voice_smp / n_out, (double)n_fetch / n_out, win_max / 48.0,
            (unsigned long long)win_max, (unsigned long long)active_max);
+    printf("VMODEL triggers %llu: 16-bit %llu, ping-pong %llu; immediate stops %llu\n", (unsigned long long)n_trig,
+           (unsigned long long)n_trig16, (unsigned long long)n_trigpp, (unsigned long long)n_stops);
 }

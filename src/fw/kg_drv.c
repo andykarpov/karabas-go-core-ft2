@@ -35,6 +35,21 @@ static void vmix_init(void)
 }
 
 /* the replacement of ft2-clone's updateVoices (renamed ft2_updateVoices): same channel status handling */
+#ifdef KG_VMODEL
+void kg_vmodel_stop(int32_t i);
+#endif
+void kg_stop_voice(int32_t i)
+{
+    if (i < 0 || i >= KG_VOICES) return;
+    cur_l[i] = cur_r[i] = 0;
+    KG_VREGS[i].flags = 0;
+#ifdef KG_RV32
+    *(volatile uint32_t *)((uintptr_t)KG_VREGS + KG_VSTOP_OFS) = (uint32_t)i;
+#elif defined(KG_VMODEL)
+    kg_vmodel_stop(i);
+#endif
+}
+
 void updateVoices(void)
 {
     if (!inited) vmix_init();

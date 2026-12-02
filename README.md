@@ -9,6 +9,6 @@ engine for the sound. Nothing runs on a board yet.
 
 - This repository: BSD 3-Clause (LICENSE).
 - ft2-clone (submodule `upstream/ft2-clone`): source code BSD 3-Clause, Copyright (c) 2016-2026 Olav Sørensen;
-  big parts ported from the original FT2 source with permission. Its graphics (except a few bitmaps) are by
-  Magnus Högdahl, CC BY-NC-SA 4.0: a build that contains them is non-commercial and shared under the same terms.
+  big parts ported from the original FT2 source with permission. Its graphics are by
+  Magnus "Vogue" Högdahl, CC BY-NC-SA 4.0 (except midiLogo.bmp and ft2AboutLogo.bmp, BSD 3-Clause): a build that contains them is non-commercial and shared under the same terms.
 - Code taken from [karabas-go-core-player](https://github.com/xdemax/karabas-go-core-player) (MIT) keeps its notice.
