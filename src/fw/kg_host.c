@@ -80,3 +80,4 @@ int main(int argc, char *argv[])
 /* the host writes its files through the C library: no failed SD write to report (syscalls.c on the board) */
 int kg_wfail_pending;
 void kg_wfail_poll(void) { }
+void kg_busy_hide(void) { }   /* the host: no progress window */

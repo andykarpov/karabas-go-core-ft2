@@ -22,7 +22,7 @@ WARN    := -w -Wno-incompatible-pointer-types
 ifeq ($(V),rv32)
 CC      := $(CROSS)gcc -march=$(ARCH) -mabi=ilp32 -mstrict-align   # VexRiscv traps on misaligned accesses
 VFLAGS  := -DKG_RV32 -Icompat_rv32 -Ifatfs -ffunction-sections -fdata-sections
-PLAT_C  := kg_rv32.c kg_trap.c kg_board.c syscalls.c kg_fs.c kg_sd.c kg_diskio.c fatfs/ff.c fatfs/ffunicode.c
+PLAT_C  := kg_rv32.c kg_trap.c kg_board.c kg_busy.c syscalls.c kg_fs.c kg_sd.c kg_diskio.c fatfs/ff.c fatfs/ffunicode.c
 LDFLAGS := -nostartfiles $(if $(filter 1,$(NANO)),--specs=nano.specs) -Wl,--gc-sections -T link.ld -Wl,-Map,$(BUILD)/rv32/ft2.map
 STARTS  := crt0.S
 else

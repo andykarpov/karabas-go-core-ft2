@@ -41,7 +41,7 @@ EDITS = {
         # a message of ft2-clone itself: the one of a failed file write (syscalls.c) is not shown on top of it
         ("int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
          "int16_t okBox(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
-         "\tkg_wfail_pending = 0; // karabas: syscalls.c\n"),
+         "\tkg_wfail_pending = 0; // karabas: syscalls.c\n\tkg_busy_hide(); // karabas: the progress window (kg_busy.c) off\n"),
         ("int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n",
          "int16_t okBoxThreadSafe(int16_t type, const char *headline, const char *text, void (*checkBoxCallback)(void))\n{\n"
          "\treturn okBox(type, headline, text, checkBoxCallback); // karabas: no threads\n"),

@@ -88,6 +88,8 @@ int _open(const char *path, int flags, int mode)
             if (acc == O_RDONLY && (fds[i].win = malloc(WIN))) { fds[i].kind = 3; fds[i].pos = 0; fds[i].wlen = 0; }
             else if (acc == O_WRONLY && !(flags & O_APPEND) && (fds[i].win = malloc(WIN))) { fds[i].kind = 4; fds[i].wlen = 0; }
             fds[i].werr = 0;
+            if (fds[i].kind == 3) kg_busy_open(i + 1, path, 0, (uint32_t)kg_fs_size(h));
+            if (fds[i].kind == 4) { fds[i].pos = 0; kg_busy_open(i + 1, path, 1, 0); }
             return i + 3;
         }
         if (h != -ENOENT || acc != O_RDONLY) return fail(-h);
@@ -116,6 +118,7 @@ int _close(int fd)
     int r = d->kind >= 2 ? kg_fs_close(d->h) : 0;
     if (!r) r = e;
     if (d->kind == 4 && (r || d->werr)) kg_wfail_pending = 1;
+    kg_busy_close((int)(d - fds) + 1);
     if (d->kind >= 3) free(d->win);
     d->kind = 0;
     return r < 0 ? fail(-r) : 0;
@@ -128,16 +131,18 @@ int _write(int fd, const char *buf, int len)
     if (d->kind == 4) {
         int done = 0;
         while (len > 0) {
-            if (!d->wlen && len >= WIN) {             /* big: straight to FatFs */
-                int r = kg_fs_write(d->h, buf, len);
-                if (r < 0 || r != len) { d->werr = 1; return done ? done : fail(r < 0 ? -r : ENOSPC); }
-                return done + len;
+            if (!d->wlen && len >= WIN) {             /* big: straight to FatFs, WIN at a time (the progress) */
+                int r = kg_fs_write(d->h, buf, WIN);
+                if (r < 0 || r != WIN) { d->werr = 1; return done ? done : fail(r < 0 ? -r : ENOSPC); }
+                buf += r; len -= r; done += r; d->pos += (uint32_t)r;
+                kg_busy_step((int)(d - fds) + 1, d->pos);
+                continue;
             }
             uint32_t n = WIN - d->wlen;
             if (n > (uint32_t)len) n = (uint32_t)len;
             memcpy(d->win + d->wlen, buf, n);
-            d->wlen += n; buf += n; len -= (int)n; done += (int)n;
-            if (d->wlen == WIN) { int e = wflush(d); if (e) return fail(-e); }
+            d->wlen += n; buf += n; len -= (int)n; done += (int)n; d->pos += n;
+            if (d->wlen == WIN) { int e = wflush(d); if (e) return fail(-e); kg_busy_step((int)(d - fds) + 1, d->pos); }
         }
         return done;
     }
@@ -162,11 +167,13 @@ int _read(int fd, char *buf, int len)
                 buf += n; len -= (int)n; done += (int)n; d->pos += n;
                 continue;
             }
+            kg_busy_step((int)(d - fds) + 1, d->pos);
             int direct = !(d->pos & 511) && len >= 4096;
             uint32_t at = direct ? d->pos : d->pos & ~511u;
             if (kg_fs_lseek(d->h, (int32_t)at, SEEK_SET) < 0) return done ? done : fail(EIO);
             if (direct) {
                 int want = len & ~511;
+                if (want > 65536) want = 65536;            /* the progress between the pieces */
                 int r = kg_fs_read(d->h, buf, want);
                 if (r < 0) return done ? done : fail(-r);
                 buf += r; len -= r; done += r; d->pos += (uint32_t)r;
