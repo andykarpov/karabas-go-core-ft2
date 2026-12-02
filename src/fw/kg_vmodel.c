@@ -10,6 +10,15 @@
 #include <string.h>
 #include "kg_vmix.h"
 
+#ifdef KG_VMODEL_ISS
+/* the ISS / the RTL bench: the board layout of the blocks, the sample memory of the guest */
+const uint8_t *kg_vmodel_mem(uint32_t addr);
+volatile kg_vreg_t kg_vregs_host[KG_VOICES];
+#define VMEM(a) kg_vmodel_mem((uint32_t)(a))
+#else
+#define VMEM(a) ((const uint8_t *)(uintptr_t)(a))
+#endif
+
 #define NV (2 * KG_VOICES)
 typedef struct {
     int on, is16, loop, back;        /* loop: 0 none, 1 forward, 2 ping-pong */
@@ -27,6 +36,10 @@ static int line_bits = 4;             /* 16-byte bursts: 8 16-bit words */
 static uint64_t n_stops, n_trig16, n_trigpp, n_trig, n_out, n_fetch, n_voice_smp, win_fetch, win_max, win_n, active_max;
 static FILE *wav;
 static uint32_t wav_bytes;
+/* the tick control (kg_vmix.h) */
+static int run, pending, armed;
+static uint32_t pend_len, tick_left, late, nsmp;
+static int16_t out_l, out_r;
 
 void kg_vmodel_config(int lbits) { line_bits = lbits; }
 
@@ -85,14 +98,16 @@ void kg_vmodel_apply(void)
 
 void kg_vmodel_stop(int32_t i)
 {
+    if (i < 0 || i >= KG_VOICES) return;
     mv[i].on = mv[KG_VOICES + i].on = 0;
     n_stops++;
 }
 
 static inline int32_t tap(const mvoice_t *v, int32_t idx)
 {
-    if (v->is16) return ((const int16_t *)(uintptr_t)v->base)[idx];
-    return ((const int8_t *)(uintptr_t)v->base)[idx] * 256;
+    /* idx may be -1 (the taps before the start: ft2-clone prepares them); the ISS wraps the address to 32 bits */
+    if (v->is16) { const uint8_t *p = VMEM(v->base + (uintptr_t)((intptr_t)idx * 2)); return (int16_t)(p[0] | (p[1] << 8)); }
+    return (int8_t)*VMEM(v->base + (uintptr_t)(intptr_t)idx) * 256;
 }
 
 static inline void fetch(mvoice_t *v, int32_t idx)
@@ -152,13 +167,67 @@ void kg_vmodel_render(uint32_t n)
             /* 1 ms windows: the worst read rate */
             if (++win_n == 48) { if (win_fetch > win_max) win_max = win_fetch; win_fetch = 0; win_n = 0; }
             L >>= 2; R >>= 2;   /* headroom for 32 voices (the level is compared by correlation) */
-            out[2 * s] = (int16_t)(L > 32767 ? 32767 : L < -32768 ? -32768 : L);
-            out[2 * s + 1] = (int16_t)(R > 32767 ? 32767 : R < -32768 ? -32768 : R);
+            out[2 * s] = out_l = (int16_t)(L > 32767 ? 32767 : L < -32768 ? -32768 : L);
+            out[2 * s + 1] = out_r = (int16_t)(R > 32767 ? 32767 : R < -32768 ? -32768 : R);
             n_out++;
         }
         if (wav) { fwrite(out, 4, k, wav); wav_bytes += k * 4; }
         n -= k;
     }
+}
+
+/* the engine as the CPU sees it (kg_vmix.h): one sample clock */
+void kg_vmodel_strobe(void)
+{
+    if (!run)
+    {   /* paused: no sample (the output 0; the WAV keeps the time) */
+        out_l = out_r = 0;
+        if (wav) { int16_t z[2] = { 0, 0 }; fwrite(z, 4, 1, wav); wav_bytes += 4; }
+        return;
+    }
+    if (tick_left == 0)
+    {
+        if (pending) { kg_vmodel_apply(); tick_left = pend_len; pending = 0; armed = 1; }
+        else if (armed) late++;
+    }
+    kg_vmodel_render(1);
+    nsmp++;
+    if (tick_left) tick_left--;
+}
+
+void kg_vmodel_out(int16_t *l, int16_t *r) { *l = out_l; *r = out_r; }
+int kg_vmodel_irq(void) { return run && !pending; }
+uint32_t kg_vmodel_to_irq(void)
+{
+    if (!run) return ~0u;
+    if (!pending) return 0;
+    return tick_left + 1;     /* the clock that finds tick_left 0 applies */
+}
+
+void kg_vmodel_write(uint32_t ofs, uint32_t v)
+{
+    if (ofs < sizeof(kg_vreg_t) * KG_VOICES)
+    {   /* a word of the blocks */
+        ((volatile uint32_t *)kg_vregs_host)[ofs >> 2] = v;
+        return;
+    }
+    switch (ofs)
+    {
+    case KG_VSTOP_OFS: kg_vmodel_stop((int32_t)v); break;
+    case KG_VCOMMIT_OFS: pending = 1; pend_len = v; break;
+    case KG_VCTRL_OFS: run = v & 1; if (!run) armed = 0; break;
+    }
+}
+
+uint32_t kg_vmodel_read(uint32_t ofs)
+{
+    switch (ofs)
+    {
+    case KG_VLATE_OFS: return late;
+    case KG_VSMP_OFS: return nsmp;
+    case KG_VSTAT_OFS: return (uint32_t)kg_vmodel_irq() | (pending << 1) | (run << 2);
+    }
+    return 0;
 }
 
 void kg_vmodel_report(void)
@@ -168,6 +237,6 @@ void kg_vmodel_report(void)
     printf("VMODEL %.2f s: line %d B, voice-samples/out %.2f, reads/out avg %.3f, worst 1 ms %.3f (%llu reads), active max %llu\n",
            n_out / 48000.0, 1 << line_bits, (double)n_voice_smp / n_out, (double)n_fetch / n_out, win_max / 48.0,
            (unsigned long long)win_max, (unsigned long long)active_max);
-    printf("VMODEL triggers %llu: 16-bit %llu, ping-pong %llu; immediate stops %llu\n", (unsigned long long)n_trig,
-           (unsigned long long)n_trig16, (unsigned long long)n_trigpp, (unsigned long long)n_stops);
+    printf("VMODEL triggers %llu: 16-bit %llu, ping-pong %llu; immediate stops %llu; late samples %u\n", (unsigned long long)n_trig,
+           (unsigned long long)n_trig16, (unsigned long long)n_trigpp, (unsigned long long)n_stops, (unsigned)late);
 }

@@ -1,6 +1,7 @@
 # the Ф0 ISS (see iss.cpp)
-iss: iss.cpp sdcard.h
-	g++ -O2 -o $@ $<
+iss: iss.cpp sdcard.h ../fw/kg_vmodel.c ../fw/kg_vmix.h
+	gcc -O2 -DKG_VMODEL_ISS -c -o kg_vmodel_iss.o ../fw/kg_vmodel.c
+	g++ -O2 -o $@ $< kg_vmodel_iss.o
 
 # Ф1: the SoC RTL (ft2_tb = ft2_soc + ft2_video) on the pin models of the SDRAM / SRAM: obj_rtl/tb_rtl
 CORE ?= VexRiscv_16k2wd

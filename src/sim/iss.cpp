@@ -14,11 +14,17 @@
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
 //            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
 //            [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
+//            [--wav out.wav] [--vtrace trace.bin] [--vmem sdram.bin]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
 //   0x50 W frame wait (frame statistics; idle to the next frame of the board video, 16.8 ms: 800 x 525 at 25 MHz);
-//   0x1000..0x1fff W the voice engine registers (counted). The map is the board's (src/rtl/ft2_soc.v): the
+//   0x1000..0x1fff the voice engine (Ф3, src/fw/kg_vmix.h): the model kg_vmodel.c runs by its sample clock (48 kHz
+//   of the time incl. idle); its interrupt = the external interrupt (CSR 0xBC0 mask, mie.MEIE, mstatus.MIE; the
+//   CSRs, the trap entry and mret as VexRiscv; misaligned accesses do not trap here, they are counted). IDLE and
+//   FRAME_WAIT end early when the interrupt rises (as the SoC); FRAME reads the frames waited to their end.
+//   --wav: the engine output; --vtrace: its writes { sample clocks done, offset, value } (u32 x 3) and --vmem:
+//   the SDRAM at the end, for the RTL bench (sim/tb_voice). The map is the board's (src/rtl/ft2_soc.v): the
 //   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
 //   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
@@ -33,6 +39,11 @@
 #include <vector>
 #include <string>
 #include "sdcard.h"
+#define KG_VMODEL_ISS
+extern "C" {
+#include "../fw/kg_vmix.h"
+const uint8_t *kg_vmodel_mem(uint32_t addr);
+}
 
 static const uint32_t SRAM_SIZE = 4u << 20, SDRAM_BASE = 0x10000000u, SDRAM_SIZE = 32u << 20;
 static const uint32_t FILES_BASE = 0x11800000u, FILES_END = 0x11f00000u, FTAB = 0x11f00000u;
@@ -48,6 +59,9 @@ static inline uint8_t *host(uint32_t a, int &reg) {
     if (a - SDRAM_BASE < SDRAM_SIZE) { reg = 1; return &sdram[a - SDRAM_BASE]; }
     reg = -1; return nullptr;
 }
+// the voice engine reads the samples from the SDRAM (anything else: 0)
+static const uint8_t zero8[2] = { 0, 0 };
+extern "C" const uint8_t *kg_vmodel_mem(uint32_t a) { return a - SDRAM_BASE < SDRAM_SIZE ? &sdram[a - SDRAM_BASE] : zero8; }
 struct Cache {
     uint32_t sets = 0, ways = 1;
     std::vector<uint32_t> tag, age;
@@ -73,6 +87,8 @@ int main(int argc, char **argv) {
     double mhz = 75, base = 1.5, line_sd = 28, line_sr = 34, stc = 0, wdrain = 3;
     uint32_t wfifo = 0;
     const char *shotdir = ".";
+    const char *wav_path = nullptr, *vmem_path = nullptr;
+    FILE *vtrace = nullptr;
     FILE *prof = 0;
     std::vector<std::pair<std::string, std::string>> files;
     for (int i = 2; i < argc; i++) {
@@ -97,6 +113,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sd-werr")) sd.werr_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sd-die")) sd.die_after = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--sd-nocrc")) sd.no_crc = true;
+        else if (!strcmp(argv[i], "--wav")) wav_path = argv[++i];
+        else if (!strcmp(argv[i], "--vtrace")) vtrace = fopen(argv[++i], "wb");
+        else if (!strcmp(argv[i], "--vmem")) vmem_path = argv[++i];
         else if (!strcmp(argv[i], "--file")) {
             std::string s = argv[++i]; size_t eq = s.find('=');
             if (eq == std::string::npos) { fprintf(stderr, "--file name=path\n"); return 2; }
@@ -148,8 +167,24 @@ int main(int argc, char **argv) {
              + stc * (double)((wfifo ? 0 : tot.st[0]) + tot.st[1]) + wstall + spi_cyc + MISAL_CYCLES * (double)misal;
     };
     auto now_cycles = [&]() -> double { return busy() + tot.idle; };
+    // the voice engine: its sample clocks up to now; the time its interrupt rises
+    kg_vmodel_config(5);
+    if (wav_path) kg_vmodel_wav(wav_path);
+    const double sper = mhz * 1e6 / 48000.0;
+    uint64_t eng_n = 0;
+    auto eng_sync = [&]() { const double t = now_cycles(); while ((double)eng_n * sper <= t) { kg_vmodel_strobe(); eng_n++; } };
+    auto eng_irq_at = [&]() -> double {   // cycles
+        const uint32_t k = kg_vmodel_to_irq();
+        if (k == ~0u) return 1e300;
+        if (k == 0) return 0;
+        return (double)(eng_n + k - 1) * sper;
+    };
+    // the CSRs (VexRiscv: mstatus, mie, mtvec, mscratch, mepc, mcause, mtval, mip; 0xBC0 the external mask)
+    uint32_t mstatus = 0, mie = 0, mtvec = 0, mscratch = 0, mepc = 0, mcause = 0, mtval = 0, xmask = 0;
+    int irq_chk = 0; uint64_t n_irq = 0;
     // frame statistics (per mark window): frames, busy sum / max, frames over 1/60 s
     double fr_last = 0, fr_sum = 0, fr_max = 0; uint64_t fr_n = 0, fr_over = 0;
+    uint32_t late0 = 0;   // the engine's late samples at the last mark
     auto bad = [&](const char *what, uint32_t a) {
         fprintf(stderr, "%s %08x at pc %08x ra %08x after %llu\n", what, a, pc, x[1], (unsigned long long)ninstr);
         exit(3);
@@ -161,11 +196,13 @@ int main(int argc, char **argv) {
         d.vreg = tot.vreg - mark0.vreg;
         double db = b - mark0.busy, di = tot.idle - mark0.idle, ms = (db + di) / (mhz * 1000.0);
         printf("MARK %u: %.1f ms  busy %.1f%%  instr %.2fM  frames %llu busy avg %.2f ms max %.2f ms over16.7 %llu  "
-               "im %llu/%llu dm %llu/%llu st %llu/%llu vreg %llu\n",
+               "im %llu/%llu dm %llu/%llu st %llu/%llu vreg %llu late %u\n",
                id, ms, ms > 0 ? 100.0 * db / (db + di) : 0, d.instr / 1e6, (unsigned long long)fr_n,
                fr_n ? fr_sum / fr_n / (mhz * 1000.0) : 0, fr_max / (mhz * 1000.0), (unsigned long long)fr_over,
                (unsigned long long)d.im[0], (unsigned long long)d.im[1], (unsigned long long)d.dm[0], (unsigned long long)d.dm[1],
-               (unsigned long long)d.st[0], (unsigned long long)d.st[1], (unsigned long long)d.vreg);
+               (unsigned long long)d.st[0], (unsigned long long)d.st[1], (unsigned long long)d.vreg,
+               kg_vmodel_read(KG_VLATE_OFS) - late0);
+        late0 = kg_vmodel_read(KG_VLATE_OFS);
         fflush(stdout);
         mark0 = tot; mark0.instr = ninstr; mark0.busy = b;
         fr_sum = fr_max = 0; fr_n = fr_over = 0;
@@ -183,6 +220,7 @@ int main(int argc, char **argv) {
             case 0x64: return spi_cs;
             case 0x68: return spi_div;
             }
+            if ((a & 0xf000) == 0x1000) { eng_sync(); return kg_vmodel_read(a & 0xfff); }
             return 0;
         }
         uint8_t *p = host(a, reg);
@@ -196,12 +234,24 @@ int main(int argc, char **argv) {
     auto st = [&](uint32_t a, uint32_t v, int sz) {
         if (a & (sz - 1)) { misal++; misal_pc[pc]++; }
         if (a & 0x80000000u) {
-            if ((a & 0xf000) == 0x1000) { tot.vreg++; return; }
+            if ((a & 0xf000) == 0x1000) {
+                tot.vreg++;
+                eng_sync();
+                if (vtrace) { uint32_t w[3] = { (uint32_t)eng_n, a & 0xfff, v }; fwrite(w, 4, 3, vtrace); }
+                kg_vmodel_write(a & 0xfff, v);
+                irq_chk = 0;
+                return;
+            }
             uint32_t o = a & 0xfff;
             if (o == 0x00) putchar((char)v);
             else if (o == 0x04) print_mark(v);
             else if (o == 0x08) { exit_code = (int)v; done = true; }
-            else if (o == 0x48) tot.idle += (double)v * mhz;
+            else if (o == 0x48) {   // sleep; the engine's interrupt ends it early
+                eng_sync();
+                const double t = now_cycles(), w = eng_irq_at() - t;
+                tot.idle += std::max(0.0, std::min((double)v * mhz, w));
+                irq_chk = 0;
+            }
             else if (o == 0x60) {
                 // spi_master ignores a write while busy: the firmware must poll first (counted, the byte lost)
                 if (now_cycles() < spi_done) spi_lost++;
@@ -212,12 +262,18 @@ int main(int argc, char **argv) {
             else if (o == 0x30) { pg_w = v >> 31; pg_thr = v & 0x3ffffcu; }
             else if (o == 0x34) { pg_v = v >> 31; pg_row = v & 0x1ff; }
             else if (o == 0x50) {
-                double b = busy(), fb_ = b - fr_last; fr_last = b;
-                fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
-                // idle to the next end of a picture (the board: FRAME_WAIT is acked there)
-                const double per = mhz * 16800.0, t = now_cycles();
-                tot.idle += (double)((uint64_t)(t / per) + 1) * per - t;
-                frames_waited++;
+                // idle to the next end of a picture (the board: FRAME_WAIT is acked there), or to the engine's interrupt
+                eng_sync();
+                const double per = mhz * 16800.0, t = now_cycles(), fe = (double)((uint64_t)(t / per) + 1) * per;
+                const double wi = eng_irq_at();
+                if (wi < fe) tot.idle += std::max(0.0, wi - t);
+                else {
+                    double b = busy(), fb_ = b - fr_last; fr_last = b;
+                    fr_n++; fr_sum += fb_; if (fb_ > fr_max) fr_max = fb_; if (fb_ > mhz * 1e6 / 60.0) fr_over++;
+                    tot.idle += fe - t;
+                    frames_waited++;
+                }
+                irq_chk = 0;
             }
             else if (o == 0x4c) {
                 char name[64]; int k = 0;
@@ -249,6 +305,15 @@ int main(int argc, char **argv) {
     };
 
     while (!done && ninstr < max_instr) {
+        if (--irq_chk < 0) {   // the engine: its clock, its interrupt (checked every 64 instructions and after a change)
+            irq_chk = 64;
+            eng_sync();
+            if ((mstatus & 8) && (mie & 0x800) && (xmask & 1) && kg_vmodel_irq()) {
+                mepc = pc; mcause = 0x8000000bu; mtval = 0;
+                mstatus = (mstatus & ~0x88u) | ((mstatus & 8) << 4) | 0x1800u;   // MPIE = MIE, MIE = 0, MPP = M
+                pc = mtvec & ~3u; n_irq++;
+            }
+        }
         if (prof && (ninstr & 255) == 0) fprintf(prof, "%x %x\n", pc, x[1]);
         uint8_t *ip = host(pc, reg);
         if (!ip) bad("fetch from", pc);
@@ -335,7 +400,32 @@ int main(int argc, char **argv) {
             }
             break;
         case 0x0f: wr = false; break; // fence
-        case 0x73: r = 0; wr = (rd != 0); break;   // csr reads 0 (no interrupts in the bench)
+        case 0x73: {
+            if (f3 == 0) {
+                wr = false;
+                if (in == 0x30200073u) {   // mret
+                    npc = mepc;
+                    mstatus = (mstatus & ~0x88u) | ((mstatus >> 4) & 8) | 0x80u;   // MIE = MPIE, MPIE = 1
+                    irq_chk = 0;
+                } // wfi, fence.i (0x100f): nothing
+                break;
+            }
+            const uint32_t csr = in >> 20, src = (f3 & 4) ? rs1 : a;
+            uint32_t *p = nullptr, mip = kg_vmodel_irq() && (xmask & 1) ? 0x800u : 0;
+            switch (csr) {
+            case 0x300: p = &mstatus; break; case 0x304: p = &mie; break; case 0x305: p = &mtvec; break;
+            case 0x340: p = &mscratch; break; case 0x341: p = &mepc; break; case 0x342: p = &mcause; break;
+            case 0x343: p = &mtval; break; case 0xbc0: p = &xmask; break;
+            }
+            r = p ? *p : csr == 0x344 ? mip : 0;
+            if (p) {
+                const bool w = (f3 & 3) == 1 || rs1 != 0;   // csrrs / csrrc with x0 (or 0): a read only
+                if (w) *p = (f3 & 3) == 1 ? src : (f3 & 3) == 2 ? (*p | src) : (*p & ~src);
+            }
+            irq_chk = 0;
+            wr = (rd != 0);
+            break;
+        }
         default:
             fprintf(stderr, "illegal %08x at %08x after %llu\n", in, pc, (unsigned long long)ninstr);
             return 3;
@@ -346,6 +436,11 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
     if (prof) fclose(prof);
+    kg_vmodel_report();
+    fprintf(stderr, "VOICE interrupts %llu, sample clocks %llu, late samples %u\n", (unsigned long long)n_irq,
+            (unsigned long long)eng_n, kg_vmodel_read(KG_VLATE_OFS));
+    if (vtrace) fclose(vtrace);
+    if (vmem_path) { FILE *q = fopen(vmem_path, "wb"); if (q) { fwrite(sdram.data(), 1, SDRAM_SIZE, q); fclose(q); } }
     if (sd.present) { sd.report(stderr); fprintf(stderr, "SD spi wait %.1f ms, bytes lost (written while busy) %llu\n", spi_cyc / (mhz * 1000.0), (unsigned long long)spi_lost); }
     if (sd.present && sd_out && !sd.save(sd_out)) return 2;
     if (misal > 10000) {   // where (addr2line -e ft2.elf)

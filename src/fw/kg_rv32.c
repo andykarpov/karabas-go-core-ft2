@@ -7,11 +7,28 @@
 
 char *kg_argv[] = { "ft2", 0 };
 
-uint64_t kg_time_us(void) { uint32_t lo = MMIO_US_LO; return ((uint64_t)MMIO_US_HI << 32) | lo; }
-void kg_idle_us(uint32_t us) { MMIO_IDLE = us; }
-int kg_usleep(useconds_t us) { MMIO_IDLE = us; return 0; }
+uint64_t kg_time_us(void)
+{   /* LO latches HI: no interrupt between (its tick reads the time too) */
+    uint32_t m;
+    __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(m));
+    const uint32_t lo = MMIO_US_LO, hi = MMIO_US_HI;
+    if (m & 8) __asm__ volatile ("csrsi mstatus, 8");
+    return ((uint64_t)hi << 32) | lo;
+}
+/* IDLE and FRAME_WAIT stall the bus: the SoC acks them early when the voice engine raises its interrupt (it is
+   taken after the store), so both are loops */
+void kg_idle_us(uint32_t us)
+{
+    const uint64_t end = kg_time_us() + us;
+    for (;;) { const uint64_t t = kg_time_us(); if (t >= end) break; MMIO_IDLE = (uint32_t)(end - t); }
+}
+int kg_usleep(useconds_t us) { kg_idle_us(us); return 0; }
 
-void kg_vsync(void) { MMIO_FRAME = 1; }   /* acked at the end of the next picture */
+void kg_vsync(void)   /* to the end of the next picture */
+{
+    const uint32_t f = MMIO_FRAMES;
+    do MMIO_FRAME = 1; while (MMIO_FRAMES == f);
+}
 uint32_t *kg_fb_alloc(size_t bytes) { (void)bytes; return (uint32_t *)FB_ADDR; }
 /* the palette of the video (and of the frame window reads): the entries ft2-clone changed since the last frame;
    0xFD the truecolor logo of About, 0xFE its stars, 0xFF the background key (black) */
