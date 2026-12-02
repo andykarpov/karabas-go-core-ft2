@@ -4,10 +4,12 @@
 // what-if), D$ write-through without allocate.
 // Time model (core-doom Ф0.4, Verilator-calibrated for VexRiscv at the CPU clock; core-maximite checked 16K):
 //   busy cycles = BASE * instr + line fills * (SDRAM --sdram-line | SRAM --sram-line) [+ --st * stores]
+//   --wfifo D --wdrain C: SRAM stores are posted into a write FIFO of D entries that the SRAM drains at C clocks
+//   per store; the CPU stalls only while it is full (the stalls are busy cycles; --st then counts SDRAM stores only).
 //   time = busy + idle (kg_idle_us: the CPU waits for vsync / sleeps; it is not counted as busy).
 //
 // usage: iss ft2.bin [--org A] [--file name=path ...] [--mhz 75] [--base 1.5] [--sdram-line 28] [--sram-line 34]
-//            [--st C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
+//            [--st C] [--wfifo D --wdrain C] [--icache B] [--dcache B] [--ways W] [--max Minstr] [--prof file] [--shotdir dir]
 // MMIO (src/fw/kg_rv32.c): 0x00 W console byte; 0x04 W mark id (prints the counters since the last mark);
 //   0x08 W exit; 0x0c R busy cycles; 0x40 / 0x44 R microseconds lo / hi (time incl. idle; reading lo latches hi);
 //   0x48 W idle microseconds; 0x4c W shot: address of a name, the frame buffer at --fb as 632 x 400 ARGB -> name.ppm;
@@ -51,7 +53,8 @@ int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s ft2.bin [--file name=path] [--mhz 75] [--icache B] [--dcache B] ...\n", argv[0]); return 2; }
     uint64_t max_instr = 50000ull * 1000 * 1000;
     uint32_t icb = 16384, dcb = 8192, org = SDRAM_BASE, ways = 1, fb = 0x10000;
-    double mhz = 75, base = 1.5, line_sd = 28, line_sr = 34, stc = 0;
+    double mhz = 75, base = 1.5, line_sd = 28, line_sr = 34, stc = 0, wdrain = 3;
+    uint32_t wfifo = 0;
     const char *shotdir = ".";
     FILE *prof = 0;
     std::vector<std::pair<std::string, std::string>> files;
@@ -67,6 +70,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sdram-line")) line_sd = atof(argv[++i]);
         else if (!strcmp(argv[i], "--sram-line")) line_sr = atof(argv[++i]);
         else if (!strcmp(argv[i], "--st")) stc = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--wfifo")) wfifo = strtoul(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--wdrain")) wdrain = atof(argv[++i]);
         else if (!strcmp(argv[i], "--prof")) prof = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--shotdir")) shotdir = argv[++i];
         else if (!strcmp(argv[i], "--file")) {
@@ -105,9 +110,11 @@ int main(int argc, char **argv) {
     int exit_code = 0;
     bool done = false;
     uint32_t us_hi_latch = 0;
+    double wstall = 0;                       // write FIFO: stall cycles; done times of the stores in it (a ring)
+    std::vector<double> wq(wfifo ? wfifo : 1, 0.0); uint32_t wq_head = 0; double wq_last = 0;
     auto busy = [&]() -> double {
         return base * (double)ninstr + line_sr * (double)(tot.im[0] + tot.dm[0]) + line_sd * (double)(tot.im[1] + tot.dm[1])
-             + stc * (double)(tot.st[0] + tot.st[1]);
+             + stc * (double)((wfifo ? 0 : tot.st[0]) + tot.st[1]) + wstall;
     };
     auto now_cycles = [&]() -> double { return busy() + tot.idle; };
     // frame statistics (per mark window): frames, busy sum / max, frames over 1/60 s
@@ -178,6 +185,13 @@ int main(int argc, char **argv) {
         uint8_t *p = host(a, reg);
         if (!p) bad("store to", a);
         tot.st[reg]++;
+        if (wfifo && reg == 0) {
+            double t = busy() + tot.idle;
+            double oldest = wq[wq_head];          // the entry this store reuses: it must have drained
+            if (oldest > t) { wstall += oldest - t; t = oldest; }
+            double done_at = (wq_last > t ? wq_last : t) + wdrain;
+            wq[wq_head] = done_at; wq_last = done_at; wq_head = (wq_head + 1) % wfifo;
+        }
         memcpy(p, &v, sz);
     };
 
