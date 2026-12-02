@@ -20,12 +20,12 @@
 #define SHOW_US 300000u
 #define STEP_US 50000u
 #define BW 300
-#define BH 80                 /* okBox: 67; + the line of the diagnostics (Ф2, the speed on the board) */
+#define BH 67                 /* as okBox */
 
 static struct {
     int id;                 /* the file followed (0: none) */
     int writing, shown;
-    uint32_t size, pos, retries0, t0sd[4];
+    uint32_t size, pos, retries0;
     uint64_t t0, last;
     uint16_t x, y;
     char name[40];
@@ -96,15 +96,6 @@ static void draw(uint64_t now)
     if (rt) { size_t l = strlen(s); snprintf(s + l, sizeof s - l, ", retries %u", (unsigned)rt); }
     text_c(y + 50, s);
 
-    /* the diagnostics: the shares of the time in the card driver (the rest: the CPU, ft2-clone, FatFs) */
-    uint32_t sd[4];
-    sd_times(sd);
-    const uint32_t us = (uint32_t)(now - b.t0) ? (uint32_t)(now - b.t0) : 1;
-#define PC(i) ((unsigned)((uint64_t)(sd[i] - b.t0sd[i]) * 100u / us))
-    if (b.writing) snprintf(s, sizeof s, "card %u%%: busy %u%%, read back %u%%", PC(2), PC(3), PC(0));
-    else snprintf(s, sizeof s, "card %u%%: data wait %u%%", PC(0), PC(1));
-#undef PC
-    text_c(y + 63, s);
 }
 
 void kg_busy_open(int id, const char *path, int writing, uint32_t size)
@@ -118,7 +109,6 @@ void kg_busy_open(int id, const char *path, int writing, uint32_t size)
     while (textWidth(b.name) > BW - 16) { l = strlen(b.name); if (l < 5) break; strcpy(b.name + l - 4, "..."); }
     b.id = id; b.writing = writing; b.size = size; b.pos = 0; b.shown = 0;
     b.retries0 = sd_retries();
-    sd_times(b.t0sd);
     b.t0 = b.last = kg_time_us();
 }
 

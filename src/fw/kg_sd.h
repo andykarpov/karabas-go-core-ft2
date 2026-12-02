@@ -21,5 +21,5 @@ int sd_is_hc(void);
 uint32_t sd_sectors(void);
 int sd_wp(void);                                       /* writes stopped after a failure (until sd_init) */
 int sd_crc(void);                                      /* the card checks CRCs (proven at init): writes allowed */
-void sd_times(uint32_t t[4]);   /* us in sd_read, its token waits, sd_write, its busy waits (kg_busy.c) */
+void sd_times(uint32_t t[4]);   /* us in sd_read, its token waits, sd_write, its busy waits (diagnostics) */
 uint32_t sd_retries(void);                             /* blocks read / written again since the init */
