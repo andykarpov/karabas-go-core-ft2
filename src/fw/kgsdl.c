@@ -38,7 +38,9 @@ int SDL_SetThreadPriority(SDL_ThreadPriority p) { (void)p; return 0; }
 struct SDL_Window { int w, h; Uint32 flags; };
 struct SDL_Renderer { int dummy; };
 struct SDL_Texture { int dummy; };
-struct SDL_Cursor { int dummy; };
+/* a cursor of ft2-clone's "Hardware mouse": 32 x 32, 2 bits a pixel (0 transparent, 1 black, 2 white), as the
+   cursor RAM of the video takes it (64 words of 16 pixels, pixel 0 in bits 1..0) */
+struct SDL_Cursor { uint32_t bits[64]; int hx, hy; };
 static struct SDL_Window the_window;
 static struct SDL_Renderer the_renderer;
 static struct SDL_Texture the_texture;
@@ -92,11 +94,36 @@ int SDL_SetSurfaceRLE(SDL_Surface *s, int f) { (void)s; (void)f; return 0; }
 int SDL_SetSurfaceBlendMode(SDL_Surface *s, SDL_BlendMode m) { (void)s; (void)m; return 0; }
 Uint32 SDL_MapRGB(const SDL_PixelFormat *f, Uint8 r, Uint8 g, Uint8 b) { (void)f; return 0xff000000u | ((Uint32)r << 16) | ((Uint32)g << 8) | b; }
 /* the mouse pointer: ft2-clone draws its own sprite pointer when the hardware cursor fails ("software mouse") */
-SDL_Cursor *SDL_CreateColorCursor(SDL_Surface *s, int hx, int hy) { (void)s; (void)hx; (void)hy; return 0; }
+SDL_Cursor *SDL_CreateColorCursor(SDL_Surface *s, int hx, int hy)
+{
+    SDL_Cursor *c = calloc(1, sizeof *c);
+    if (!c) return 0;
+    const uint32_t *p = s->pixels;
+    for (int y = 0; y < s->h && y < 32; y++)
+        for (int x = 0; x < s->w && x < 32; x++)
+        {
+            const uint32_t v = p[y * s->w + x] & 0xFFFFFF;
+            const uint32_t code = v == 0x000000 ? 1 : v == 0xFFFFFF ? 2 : 0;   /* 0x00FF00 = the colour key */
+            c->bits[y * 2 + (x >> 4)] |= code << ((x & 15) * 2);
+        }
+    c->hx = hx; c->hy = hy;
+    return c;
+}
+static SDL_Cursor *cur_cursor;
+static int cur_shown;
+static uint32_t cur_gen;
 SDL_Cursor *SDL_GetDefaultCursor(void) { return &the_cursor; }
-void SDL_SetCursor(SDL_Cursor *c) { (void)c; }
-void SDL_FreeCursor(SDL_Cursor *c) { (void)c; }
-int SDL_ShowCursor(int t) { (void)t; return 0; }
+void SDL_SetCursor(SDL_Cursor *c) { if (c && c != cur_cursor) { cur_cursor = c; cur_gen++; } }
+void SDL_FreeCursor(SDL_Cursor *c) { if (c == cur_cursor) { cur_cursor = 0; cur_gen++; } if (c && c != &the_cursor) free(c); }
+int SDL_ShowCursor(int t) { if (t >= 0) cur_shown = t; return cur_shown; }
+/* for the platform: the cursor to show (0 = none), its image generation (changes with SDL_SetCursor) */
+const uint32_t *kgsdl_cursor(int *hx, int *hy, uint32_t *gen)
+{
+    *gen = cur_gen;
+    if (!cur_shown || !cur_cursor || cur_cursor == &the_cursor) return 0;
+    *hx = cur_cursor->hx; *hy = cur_cursor->hy;
+    return cur_cursor->bits;
+}
 int SDL_ShowSimpleMessageBox(Uint32 f, const char *t, const char *m, SDL_Window *w) { (void)f; (void)w; printf("[%s] %s\n", t, m); return 0; }
 static char *clip;
 char *SDL_GetClipboardText(void) { const char *c = clip ? clip : ""; char *r = malloc(strlen(c) + 1); if (r) strcpy(r, c); return r; }

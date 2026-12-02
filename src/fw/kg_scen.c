@@ -29,6 +29,7 @@
 #include "ft2_pattern_ed.h"
 #include "ft2_config.h"
 #include "ft2_about.h"
+#include "ft2_nibbles.h"
 #include "ft2_structs.h"
 #include "ft2_audio.h"
 #include "ft2_events.h"
@@ -96,6 +97,13 @@ static void command(char *line)
         editor.loadMusicEvent = EVENT_LOADMUSIC_DISKOP;   /* as a Disk Op load: set up, not started */
         loadMusic(path);
     }
+    else if (!strcmp(a, "cd") && sscanf(line, "%*s %63s", b) == 1)
+    {
+        if (chdir(b) == 0) editor.diskOpReadDir = true;   /* Disk Op: as a click on a directory */
+        else printf("scen: cd %s failed\n", b);
+    }
+    else if (!strcmp(a, "parent")) diskOpGoParent();
+    else if (!strcmp(a, "nibbles")) nibblesPlay();    /* the Play button of Nibbles */
     else if (!strcmp(a, "play")) startPlaying(PLAYMODE_SONG, 0);
     else if (!strcmp(a, "stop")) stopPlaying();
     else if (!strcmp(a, "key") && sscanf(line, "%*s %63s", b) == 1)
@@ -130,6 +138,7 @@ static void command(char *line)
         else if (!strcmp(b, "patted")) { hideSampleEditor(); hideInstEditor(); }
         else if (!strcmp(b, "config")) showConfigScreen();
         else if (!strcmp(b, "about")) showAboutScreen();
+        else if (!strcmp(b, "nibbles")) showNibblesScreen();
         else printf("scen: show %s?\n", b);
     }
     else if (!strcmp(a, "instr") && sscanf(line, "%*s %d", &n) == 1)
@@ -166,6 +175,7 @@ void kg_frame_hook(void)
         else kgsdl_mouse(mx, my, SDL_BUTTON_LMASK);
     }
 
+    if (!kg_bench()) { kg_board_input(); return; }
     if (!scen)
     {
         scen = fopen(kg_scen_path, "r");

@@ -1,8 +1,9 @@
-/* The rv32 bench platform in the ISS: modelled time, idle accounting, the frame buffer in SRAM. */
+/* The rv32 platform: the board (src/rtl/ft2_soc.v) and the ISS have the same MMIO (mmio.h). */
 #include <stdio.h>
 #include <unistd.h>
 #include "kg_plat.h"
 #include "mmio.h"
+#include "ft2_video.h"
 
 char *kg_argv[] = { "ft2", 0 };
 
@@ -10,18 +11,35 @@ uint64_t kg_time_us(void) { uint32_t lo = MMIO_US_LO; return ((uint64_t)MMIO_US_
 void kg_idle_us(uint32_t us) { MMIO_IDLE = us; }
 int kg_usleep(useconds_t us) { MMIO_IDLE = us; return 0; }
 
-static uint64_t next_frame;
-void kg_vsync(void)
-{
-    MMIO_FRAME = 1;
-    const uint64_t t = kg_time_us(), per = 16667;
-    if (next_frame == 0) next_frame = t;
-    next_frame += per;
-    if (next_frame <= t) next_frame = t + per - (t - next_frame) % per;   /* late: the next boundary */
-    MMIO_IDLE = (uint32_t)(next_frame - t);
-}
+void kg_vsync(void) { MMIO_FRAME = 1; }   /* acked at the end of the next picture */
 uint32_t *kg_fb_alloc(size_t bytes) { (void)bytes; return (uint32_t *)FB_ADDR; }
-void kg_present(const uint32_t *fb) { (void)fb; }
+/* the palette of the video (and of the frame window reads): the entries ft2-clone changed since the last frame;
+   0xFD the truecolor logo of About, 0xFE its stars, 0xFF the background key (black) */
+void kg_present(const uint32_t *fb)
+{
+    static uint32_t shadow[256];
+    static int inited;
+    (void)fb;
+    if (!inited)
+    {
+        inited = 1;
+        MMIO_PAL(0xFD) = shadow[0xFD] = 0xC0C0C0;
+        MMIO_PAL(0xFE) = shadow[0xFE] = 0xFFFFFF;
+        MMIO_PAL(0xFF) = shadow[0xFF] = 0x000000;
+        for (int i = 0; i < PAL_NUM; i++) MMIO_PAL(i) = shadow[i] = video.palette[i] & 0xFFFFFF;
+    }
+    for (int i = 0; i < PAL_NUM; i++)
+        if ((video.palette[i] & 0xFFFFFF) != shadow[i]) MMIO_PAL(i) = shadow[i] = video.palette[i] & 0xFFFFFF;
+
+    /* the hardware cursor: its image when it changes, its top left = the mouse position - the hot spot */
+    static uint32_t last_gen = 0xFFFFFFFFu;
+    int hx = 0, hy = 0, mx, my;
+    uint32_t gen;
+    const uint32_t *bits = kgsdl_cursor(&hx, &hy, &gen);
+    if (bits && gen != last_gen) { for (int i = 0; i < 64; i++) MMIO_CUR(i) = bits[i]; last_gen = gen; }
+    SDL_GetMouseState(&mx, &my);
+    MMIO_CURSOR = (bits ? 0x80000000u : 0) | ((uint32_t)((my - hy) & 0x7FF) << 16) | ((uint32_t)(mx - hx) & 0x7FF);
+}
 void kg_shot(const char *name) { MMIO_SHOT = (uint32_t)(uintptr_t)name; }
 void kg_mark(uint32_t id) { MMIO_MARK = id; }
 void kg_exit(int code) { fflush(stdout); MMIO_EXIT = (uint32_t)code; for (;;) ; }

@@ -20,8 +20,12 @@ typedef union SDL_Event SDL_Event;
 void kgsdl_push(const SDL_Event *e);
 void kgsdl_mouse(int x, int y, uint32_t buttons);
 void kgsdl_mods(uint16_t mods);
+const uint32_t *kgsdl_cursor(int *hx, int *hy, uint32_t *gen);   /* the hardware cursor (0 = hidden) */
 
 /* the frame hook in the main loop of ft2-clone (patched in by src/tools/prep.py) */
 void kg_frame_hook(void);
+/* the bench (a scenario file) or the board (kg_board.c: the keyboard and the mouse of kg_mcu2) */
+int kg_bench(void);
+void kg_board_input(void);
 /* the audio driver (kg_drv.c): run the replayer ticks that are due by now */
 void kg_audio_poll(void);

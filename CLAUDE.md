@@ -16,11 +16,12 @@ ft2-clone (8bitbubsy) on a VexRiscv SoC, the sound by an RTL voice engine. Docs,
   (host `kg_host.c`, ISS `kg_rv32.c` + `syscalls.c` + `crt0.S` + `link.ld`); `kg_drv.c` = the replayer ticks by the
   48 kHz sample clock and `updateVoices` -> voice engine registers (`kg_vmix.h`); `kg_vmodel.c` = host C model of
   the voice engine (WAV + SDRAM read statistics); `kg_scen.c` = the bench scenario (frame hook);
-  `compat/kg_port.h` is included in front of every ft2-clone file.
+  `compat/kg_port.h` is included in front of every ft2-clone file. Files: `syscalls.c` -> the FAT of the SD2 card
+  (`kg_fs.c` + `fatfs/` + `kg_diskio.c` + `kg_sd.c`, SPI of xdemax, read only in Ф1), else the file table of the sims.
   `make host | ref | rv32` (nice, -j 3) -> `build/{host,ref,rv32}`; `ref` = the original float mixer (reference WAV).
   Full newlib for rv32 (`NANO=0` default: nano memset is byte-wise, it took 69 % of the playback time).
 - `src/sim/`: `iss` (RV32IM, cache + time model of core-doom / core-maximite, idle = vsync waits not counted as
-  busy, frame statistics, file table in SDRAM), `prof.py` (flat profile of `--prof`), `f0.txt` (the Ф0 scenario),
+  busy, frame statistics, file table in SDRAM, `--sd img` = SD card model `sdcard.h`, also in `tb_rtl`), `prof.py` (flat profile of `--prof`), `f0.txt` (the Ф0 scenario),
   `run_f0.sh` (all Ф0 numbers, ~80 s; modules not in git).
 - `src/tools/`: `prep.py`, `wavcmp.py` (model WAV vs reference: one gain, correlation, SNR).
 

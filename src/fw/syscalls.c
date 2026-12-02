@@ -1,5 +1,5 @@
-/* Ф0 bench: newlib system calls. Console = MMIO UART; files = the read-only table of the sim (FTAB_ADDR),
-   found by the last path element; writes to files, directories and the rest fail cleanly. */
+/* newlib system calls. Console = MMIO UART. Files: the FAT volume of the SD2 card (kg_fs.c, Ф1), else the
+   read-only table of the sims (FTAB_ADDR), found by the last path element (one flat directory). */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include "mmio.h"
 #include "kg_plat.h"
+#include "kg_fs.h"
 
 extern char __heap_start[], __heap_end[];
 int _write(int fd, const char *buf, int len);
@@ -33,10 +34,16 @@ size_t kg_heap_used(void) { return (size_t)(brk_ptr - __heap_start); }
 typedef struct { char name[56]; uint32_t addr, size; } ftab_t;
 #define FTAB ((const ftab_t *)FTAB_ADDR)
 #define NFD 8
-static struct { const ftab_t *f; uint32_t pos; } fds[NFD];
+/* kind 1: a file of the table (f, pos); kind 2: a file of the SD card (h: kg_fs.c) */
+static struct { int kind; const ftab_t *f; uint32_t pos; int h; } fds[NFD];
+
+/* the sims (ISS, tb_rtl) put "KGFT" after the 64 entries of the table; on the board the SDRAM there is what
+   it was: no files, the input of the board (kg_board.c) */
+int kg_bench(void) { return !memcmp((const char *)(FTAB + 64), "KGFT", 4); }
 
 static const ftab_t *lookup(const char *path)
 {
+    if (!kg_bench()) return 0;
     const char *b = strrchr(path, '/');
     b = b ? b + 1 : path;
     for (int i = 0; i < 64 && FTAB[i].name[0]; i++)
@@ -44,56 +51,91 @@ static const ftab_t *lookup(const char *path)
     return 0;
 }
 
+static int fail(int e) { errno = e; return -1; }
+#define FD(fd) ((fd) >= 3 && (fd) < 3 + NFD && fds[(fd) - 3].kind ? &fds[(fd) - 3] : 0)
+
 int _open(const char *path, int flags, int mode)
 {
     (void)mode;
-    if ((flags & O_ACCMODE) != O_RDONLY) { errno = EROFS; return -1; }
+    int i = 0;
+    while (i < NFD && fds[i].kind) i++;
+    if (i == NFD) return fail(EMFILE);
+    int acc = flags & O_ACCMODE;
+    if (kg_fs_on()) {
+        int h = kg_fs_open(path, acc != O_WRONLY, acc != O_RDONLY, !!(flags & O_CREAT), !!(flags & O_TRUNC),
+                           !!(flags & O_EXCL), !!(flags & O_APPEND));
+        if (h >= 0) { fds[i].kind = 2; fds[i].h = h; return i + 3; }
+        if (h != -ENOENT || acc != O_RDONLY) return fail(-h);
+    }
+    if (acc != O_RDONLY) return fail(EROFS);
     const ftab_t *f = lookup(path);
-    if (!f) { errno = ENOENT; return -1; }
-    for (int i = 0; i < NFD; i++)
-        if (!fds[i].f) { fds[i].f = f; fds[i].pos = 0; return i + 3; }
-    errno = EMFILE; return -1;
+    if (!f) return fail(ENOENT);
+    fds[i].kind = 1; fds[i].f = f; fds[i].pos = 0;
+    return i + 3;
 }
-int _close(int fd) { if (fd >= 3 && fd < 3 + NFD) fds[fd - 3].f = 0; return 0; }
+int _close(int fd)
+{
+    if (fd < 3) return 0;
+    typeof(&fds[0]) d = FD(fd);
+    if (!d) return fail(EBADF);
+    int r = d->kind == 2 ? kg_fs_close(d->h) : 0;
+    d->kind = 0;
+    return r < 0 ? fail(-r) : 0;
+}
 int _write(int fd, const char *buf, int len)
 {
-    if (fd != 1 && fd != 2) { errno = EBADF; return -1; }
-    for (int i = 0; i < len; i++) MMIO_UART = (uint8_t)buf[i];
-    return len;
+    if (fd == 1 || fd == 2) { for (int i = 0; i < len; i++) MMIO_UART = (uint8_t)buf[i]; return len; }
+    typeof(&fds[0]) d = FD(fd);
+    if (!d) return fail(EBADF);
+    if (d->kind != 2) return fail(EROFS);
+    int r = kg_fs_write(d->h, buf, len);
+    return r < 0 ? fail(-r) : r;
 }
 int _read(int fd, char *buf, int len)
 {
-    if (fd < 3 || fd >= 3 + NFD || !fds[fd - 3].f) { errno = EBADF; return -1; }
-    const ftab_t *f = fds[fd - 3].f;
-    uint32_t pos = fds[fd - 3].pos;
+    typeof(&fds[0]) d = FD(fd);
+    if (!d) return fail(EBADF);
+    if (d->kind == 2) { int r = kg_fs_read(d->h, buf, len); return r < 0 ? fail(-r) : r; }
+    const ftab_t *f = d->f;
+    uint32_t pos = d->pos;
     if (pos >= f->size) return 0;
     if ((uint32_t)len > f->size - pos) len = (int)(f->size - pos);
     memcpy(buf, (const char *)(uintptr_t)f->addr + pos, len);
-    fds[fd - 3].pos = pos + len;
+    d->pos = pos + len;
     return len;
 }
 int _lseek(int fd, int off, int whence)
 {
-    if (fd < 3 || fd >= 3 + NFD || !fds[fd - 3].f) { errno = EBADF; return -1; }
-    int32_t p = whence == SEEK_SET ? off : whence == SEEK_CUR ? (int32_t)fds[fd - 3].pos + off : (int32_t)fds[fd - 3].f->size + off;
-    if (p < 0) { errno = EINVAL; return -1; }
-    fds[fd - 3].pos = (uint32_t)p;
+    typeof(&fds[0]) d = FD(fd);
+    if (!d) return fail(EBADF);
+    if (d->kind == 2) { int32_t r = kg_fs_lseek(d->h, off, whence); return r < 0 ? fail(-r) : r; }
+    int32_t p = whence == SEEK_SET ? off : whence == SEEK_CUR ? (int32_t)d->pos + off : (int32_t)d->f->size + off;
+    if (p < 0) return fail(EINVAL);
+    d->pos = (uint32_t)p;
     return p;
 }
 int _fstat(int fd, struct stat *st)
 {
     memset(st, 0, sizeof *st);
     if (fd < 3) { st->st_mode = S_IFCHR; return 0; }
-    if (fd >= 3 + NFD || !fds[fd - 3].f) { errno = EBADF; return -1; }
-    st->st_mode = S_IFREG | 0444; st->st_size = fds[fd - 3].f->size;
+    typeof(&fds[0]) d = FD(fd);
+    if (!d) return fail(EBADF);
+    st->st_mode = S_IFREG | 0644;
+    st->st_size = d->kind == 2 ? kg_fs_size(d->h) : (off_t)d->f->size;
     return 0;
 }
 int _stat(const char *path, struct stat *st)
 {
     memset(st, 0, sizeof *st);
+    if (kg_fs_on()) {
+        uint32_t size; int isdir;
+        int r = kg_fs_stat(path, &size, &isdir);
+        if (!r) { st->st_mode = isdir ? S_IFDIR | 0755 : S_IFREG | 0644; st->st_size = size; return 0; }
+        if (r != -ENOENT) return fail(-r);
+    }
     if (!strcmp(path, "/") || !strcmp(path, ".")) { st->st_mode = S_IFDIR | 0555; return 0; }
     const ftab_t *f = lookup(path);
-    if (!f) { errno = ENOENT; return -1; }
+    if (!f) return fail(ENOENT);
     st->st_mode = S_IFREG | 0444; st->st_size = f->size;
     return 0;
 }
@@ -111,28 +153,48 @@ int _gettimeofday(struct timeval *tv, void *tz)
     return 0;
 }
 clock_t _times(struct tms *t) { memset(t, 0, sizeof *t); return (clock_t)(kg_time_us() / 1000u); }
-int _unlink(const char *p) { (void)p; errno = EROFS; return -1; }
-int _link(const char *a, const char *b) { (void)a; (void)b; errno = EROFS; return -1; }
-int _rename(const char *a, const char *b) { (void)a; (void)b; errno = EROFS; return -1; }
-int mkdir(const char *p, mode_t m) { (void)p; (void)m; errno = EROFS; return -1; }
-int rmdir(const char *p) { (void)p; errno = EROFS; return -1; }
-int chdir(const char *p) { (void)p; return 0; }
-char *getcwd(char *buf, size_t n) { if (!buf || n < 2) { errno = ERANGE; return 0; } strcpy(buf, "/"); return buf; }
+static int fsr(int r) { return r < 0 ? fail(-r) : 0; }
+int _unlink(const char *p) { return kg_fs_on() ? fsr(kg_fs_unlink(p)) : fail(EROFS); }
+int _link(const char *a, const char *b) { (void)a; (void)b; return fail(EROFS); }
+int _rename(const char *a, const char *b) { return kg_fs_on() ? fsr(kg_fs_rename(a, b)) : fail(EROFS); }
+int mkdir(const char *p, mode_t m) { (void)m; return kg_fs_on() ? fsr(kg_fs_mkdir(p)) : fail(EROFS); }
+int rmdir(const char *p) { return kg_fs_on() ? fsr(kg_fs_unlink(p)) : fail(EROFS); }
+int chdir(const char *p) { return kg_fs_on() ? fsr(kg_fs_chdir(p)) : 0; }   /* the bench: one flat directory */
+char *getcwd(char *buf, size_t n)
+{
+    if (!buf || n < 2) { errno = ERANGE; return 0; }
+    if (kg_fs_on()) { int r = kg_fs_getcwd(buf, (int)n); if (r < 0) { errno = r == -EIO ? EIO : ERANGE; return 0; } return buf; }
+    strcpy(buf, "/");
+    return buf;
+}
 int access(const char *p, int m) { (void)m; struct stat st; return _stat(p, &st); }
 char *realpath(const char *p, char *r) { static char b[256]; if (!r) r = b; strncpy(r, p, 255); r[255] = 0; return r; }
 ssize_t readlink(const char *p, char *b, size_t n) { (void)p; (void)b; (void)n; errno = EINVAL; return -1; }
 int fsync(int fd) { (void)fd; return 0; }
 
-/* directories (Disk Op): Ф0 = the file table as one flat directory */
-struct kg_dir { int i; struct dirent e; };
-DIR *opendir(const char *path) { (void)path; static struct kg_dir d; d.i = 0; return &d; }
+/* directories (Disk Op): the SD card (one listing at a time), else the file table as one flat directory */
+struct kg_dir { int fs, i; struct dirent e; };
+DIR *opendir(const char *path)
+{
+    static struct kg_dir d;
+    d.i = 0;
+    d.fs = kg_fs_opendir(path) == 0;
+    if (!d.fs && !kg_bench()) { errno = ENOENT; return 0; }
+    return &d;
+}
 struct dirent *readdir(DIR *d)
 {
-    if (d->i >= 64 || !FTAB[d->i].name[0]) return 0;
+    if (d->fs) {
+        int isdir;
+        if (!kg_fs_readdir(d->e.d_name, sizeof d->e.d_name, &isdir)) return 0;
+        d->e.d_type = isdir ? DT_DIR : DT_REG;
+        return &d->e;
+    }
+    if (!kg_bench() || d->i >= 64 || !FTAB[d->i].name[0]) return 0;
     strcpy(d->e.d_name, FTAB[d->i].name); d->e.d_type = DT_REG; d->i++;
     return &d->e;
 }
-int closedir(DIR *d) { (void)d; return 0; }
+int closedir(DIR *d) { if (d->fs) kg_fs_closedir(); return 0; }
 
 #include <signal.h>
 int sigaction(int s, const struct sigaction *a, struct sigaction *o) { (void)s; (void)a; (void)o; return 0; }

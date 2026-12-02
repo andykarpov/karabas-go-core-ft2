@@ -9,7 +9,7 @@ BUILD   := ../../build
 FS      := $(BUILD)/ft2src
 XPACK   ?= $(HOME)/opt/xpack-riscv-none-elf-gcc-15.2.0-1/bin
 CROSS   := $(XPACK)/riscv-none-elf-
-ARCH    ?= rv32im
+ARCH    ?= rv32im_zicsr
 OPT     ?= -O2
 V       ?= host
 NANO    ?= 0
@@ -20,9 +20,9 @@ INC     := -Isdl -Icompat -I$(FS) -I. -include compat/kg_port.h
 WARN    := -w -Wno-incompatible-pointer-types
 
 ifeq ($(V),rv32)
-CC      := $(CROSS)gcc -march=$(ARCH) -mabi=ilp32
-VFLAGS  := -DKG_RV32 -Icompat_rv32 -ffunction-sections -fdata-sections
-PLAT_C  := kg_rv32.c syscalls.c
+CC      := $(CROSS)gcc -march=$(ARCH) -mabi=ilp32 -mstrict-align   # VexRiscv traps on misaligned accesses
+VFLAGS  := -DKG_RV32 -Icompat_rv32 -Ifatfs -ffunction-sections -fdata-sections
+PLAT_C  := kg_rv32.c kg_trap.c kg_board.c syscalls.c kg_fs.c kg_sd.c kg_diskio.c fatfs/ff.c fatfs/ffunicode.c
 LDFLAGS := -nostartfiles $(if $(filter 1,$(NANO)),--specs=nano.specs) -Wl,--gc-sections -T link.ld -Wl,-Map,$(BUILD)/rv32/ft2.map
 STARTS  := crt0.S
 else
@@ -51,7 +51,7 @@ $(OD)/up/ft2_main.o: VFLAGS += -Dmain=ft2_main
 $(OD)/up/%.o: $(FS)/%.c $(FS)/.stamp compat/kg_port.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
-$(OD)/kg/%.o: %.c *.h compat/*.h sdl/SDL2/*.h
+$(OD)/kg/%.o: %.c *.h compat/*.h sdl/SDL2/*.h fatfs/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
