@@ -1,7 +1,7 @@
 {
     "id": "ft2",
     "name": "FastTracker II",
-    "build": "26120206",
+    "build": "26120207",
     "visible": true,
     "type": "osd",
     "order": 31,
@@ -15,7 +15,7 @@
     "boards": {
         "minig": {
             "link": 2,
-            "build": "26120206",
+            "build": "26120207",
             "bitstream": "karabas_minig.bin"
         }
     },
