@@ -18,6 +18,9 @@ module ft2_tb (
 	output wire con_out_wr,
 	output wire [8:0] dbg_exit,
 	output wire cpu_run,
+	output wire signed [15:0] pcm_l,       // Ф3: the voice engine, a sample per toggle of pcm_t
+	output wire signed [15:0] pcm_r,
+	output wire pcm_t,
 	output wire [12:0] sdr_a,
 	output wire [1:0] sdr_ba,
 	input wire [15:0] sdr_dq_i,
@@ -67,6 +70,12 @@ wire [23:0] pal_d;
 wire [5:0] cur_a;
 wire [31:0] cur_d;
 wire signed [10:0] cur_x, cur_y;
+// the 48 kHz toggle as the board top (clk_pix 25 MHz: + 6 modulo 3125)
+reg [11:0] aud_acc = 12'd0;
+reg aud_t = 1'b0;
+always @(posedge clk_pix)
+	if (aud_acc >= 12'd3119) begin aud_acc <= aud_acc + 12'd6 - 12'd3125; aud_t <= ~aud_t; end
+	else aud_acc <= aud_acc + 12'd6;
 ft2_soc #(.SDRAM_INIT_CLOCKS(15'd100)) soc (
 	.clk(clk_sys), .reset(reset),
 	.ld_kind(2'd0), .ld_active(1'b0), .ld_addr(32'd0), .ld_data(8'd0), .ld_wr(1'b0), .ld_ready(),
@@ -76,6 +85,7 @@ ft2_soc #(.SDRAM_INIT_CLOCKS(15'd100)) soc (
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
 	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .vpage(vpage), .vpage_row(vpage_row), .frame_t(frame_t),
+	.aud_t(aud_t), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_t(pcm_t),
 	.spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(spi_miso), .spi_cs_n(spi_cs_n),
 	.dbg_exit(dbg_exit), .cpu_run(cpu_run),
 	.sdr_a(sdr_a), .sdr_ba(sdr_ba), .sdr_dq_i(sdr_dq_i), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),

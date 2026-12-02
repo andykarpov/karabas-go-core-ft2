@@ -296,6 +296,12 @@ wire [31:0] cur_d;
 wire signed [10:0] cur_x, cur_y;
 wire [8:0] dbg_exit;
 
+// the sound of the core: the voice engine (ft2_soc: ft2_voice), a sample per toggle of aud_t (the HDMI 48 kHz,
+// below)
+wire signed [15:0] pcm_l, pcm_r;
+wire pcm_t;
+reg aud_t = 1'b0;
+
 ft2_soc soc (
 	.clk(clk_sys),
 	.reset(areset | sw_reset),
@@ -306,6 +312,7 @@ ft2_soc soc (
 	.vid_req(vid_req), .vid_adr(vid_adr), .vid_len(vid_len), .vid_we(vid_we), .vid_wa(vid_wa), .vid_wd(vid_wd),
 	.vid_busy(vid_busy), .vbase(vbase), .pal_we(pal_we), .pal_a(pal_a), .pal_d(pal_d),
 	.cur_we(cur_we), .cur_a(cur_a), .cur_d(cur_d), .cur_x(cur_x), .cur_y(cur_y), .cur_on(cur_on), .vpage(vpage), .vpage_row(vpage_row), .frame_t(frame_t),
+	.aud_t(aud_t), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_t(pcm_t),
 	.spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(SD_DO), .spi_cs_n(spi_cs_n),
 	.dbg_exit(dbg_exit), .cpu_run(cpu_run),
 	.sdr_a(SDR_A), .sdr_ba(SDR_BA), .sdr_dq_i(SDR_DQ), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),
@@ -342,9 +349,6 @@ kg_l2_osd_overlay osd (
 // ------------------------------------------------------------------ audio
 
 wire signed [15:0] snd_l, snd_r;
-// the sound of the core: the voice engine of Ф3; none yet
-wire signed [15:0] pcm_l = 16'sd0, pcm_r = 16'sd0;
-wire pcm_t = 1'b0;
 ft2_audio audio (
 	.clk_a(clk_pix),
 	.reset(areset_pix),
@@ -381,6 +385,7 @@ always @(posedge clk_pix) begin
 	if (aud_acc >= 12'd3119) begin
 		aud_acc <= aud_acc + 12'd6 - 12'd3125;
 		aud_stb <= 1'b1;
+		aud_t <= ~aud_t;
 		hdmi_l <= { snd_l, 8'd0 };
 		hdmi_r <= { snd_r, 8'd0 };
 	end else

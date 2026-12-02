@@ -16,6 +16,7 @@
 // usage: tb_rtl ft2.bin [--file name=path ...] [--max Mcycles] [--frames N] [--shot f.ppm] [--sram f.bin]
 //        [--mouse ...] [--key ...] [--board] [--sd img] [--sd-out img] [--sd-err N] [--sd-werr N] [--sd-die N] [--sd-nocrc]
 // --sd img: the SD2 card (sdcard.h, the same model as the ISS) at the SPI pins of the SoC.
+// --wav f: the samples of the voice engine (Ф3: pcm_l / pcm_r at each toggle of pcm_t), 16-bit stereo 48 kHz.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,7 @@ int main(int argc, char **argv) {
     int stop_frames = 1000000;
     uint64_t max_cycles = 100ull * 1000 * 1000;
     const char *shot = 0, *sram_path = 0;
+    FILE *wav = 0; uint32_t wav_n = 0; int pcm_tp = 0;
     uint32_t fb_pix = 0x4000;
     int io_log = 0;
     FILE *prof = 0;                       // --prof f: the last instruction fetch address every 256 clocks (prof.py)                       // --io N: print the first N MMIO accesses (not the console bytes)
@@ -57,6 +59,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames")) stop_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_cycles = strtoull(argv[++i], 0, 10) * 1000000ull;
         else if (!strcmp(argv[i], "--shot")) shot = argv[++i];
+        else if (!strcmp(argv[i], "--wav")) { wav = fopen(argv[++i], "wb"); if (wav) { uint8_t z[44] = { 0 }; fwrite(z, 1, 44, wav); } }
         else if (!strcmp(argv[i], "--sram")) sram_path = argv[++i];
         else if (!strcmp(argv[i], "--fb")) fb_pix = strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--io")) io_log = atoi(argv[++i]);
@@ -215,7 +218,15 @@ int main(int argc, char **argv) {
             }
             prev_hs = hs; prev_vs = vs; prev_de = de;
         }
+        if (wav && t->pcm_t != pcm_tp) { int16_t p[2] = { (int16_t)t->pcm_l, (int16_t)t->pcm_r }; fwrite(p, 2, 2, wav); wav_n++; }
+        pcm_tp = t->pcm_t;
         if (t->dbg_exit & 0x100) { printf("EXIT %d\n", t->dbg_exit & 0xff); done = true; }
+    }
+    if (wav) {
+        uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data";
+        uint32_t b = wav_n * 4, a = 36 + b; memcpy(&h[4], &a, 4); memcpy(&h[40], &b, 4);
+        fseek(wav, 0, SEEK_SET); fwrite(h, 1, 44, wav); fclose(wav);
+        fprintf(stderr, "wav: %u samples\n", wav_n);
     }
     fprintf(stderr, "last instruction fetches:");
     for (int i = 0; i < 16; i++) fprintf(stderr, " %08x", last_iadr[(li + i) & 15]);

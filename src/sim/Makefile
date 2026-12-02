@@ -11,7 +11,7 @@ vreplay: vreplay.c kg_vmodel_iss.o
 # Ф1: the SoC RTL (ft2_tb = ft2_soc + ft2_video) on the pin models of the SDRAM / SRAM: obj_rtl/tb_rtl
 CORE ?= VexRiscv_16k2wd
 MODS := ../../modules/rtl
-RTL := ft2_tb.v ../rtl/ft2_soc.v ../rtl/spi_master.v ../rtl/ft2_sdram.v ../rtl/ft2_sram.v ../rtl/ft2_video.v ../rtl/vexriscv/$(CORE).v \
+RTL := ft2_tb.v ../rtl/ft2_soc.v ../rtl/ft2_voice.v ../rtl/spi_master.v ../rtl/ft2_sdram.v ../rtl/ft2_sram.v ../rtl/ft2_video.v ../rtl/vexriscv/$(CORE).v \
        $(MODS)/ctl/kg_sync.v
 obj_rtl/tb_rtl: tb_rtl.cpp sdcard.h $(RTL)
 	verilator --cc --exe --build -j 3 -O3 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \

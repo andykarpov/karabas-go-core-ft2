@@ -22,7 +22,7 @@
 module ft2_voice (
 	input  wire        clk,
 	input  wire        reset,
-	// the CPU: one-clock writes, the controls read registered (the value of the clock before)
+	// the CPU: one-clock writes; the controls read combinationally (cpu_q follows cpu_adr)
 	input  wire        cpu_we,
 	input  wire [12:2] cpu_adr,
 	input  wire [31:0] cpu_dat,
@@ -63,14 +63,14 @@ reg bnd = 1'b0;                       // this sample is a tick boundary (the blo
 
 assign irq = run & ~pending;
 
-always @(posedge clk)
+always @(*)
 	case (cpu_adr[4:2])
-	3'd3: cpu_q <= late;
-	3'd4: cpu_q <= nsmp;
-	3'd5: cpu_q <= { 29'd0, run, pending, irq };
-	3'd6: cpu_q <= under;
-	3'd7: cpu_q <= { 16'd0, clk_max };
-	default: cpu_q <= 32'd0;
+	3'd3: cpu_q = late;
+	3'd4: cpu_q = nsmp;
+	3'd5: cpu_q = { 29'd0, run, pending, irq };
+	3'd6: cpu_q = under;
+	3'd7: cpu_q = { 16'd0, clk_max };
+	default: cpu_q = 32'd0;
 	endcase
 
 // ------------------------------------------------------------------ memories
