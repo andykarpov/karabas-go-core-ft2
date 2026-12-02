@@ -26,7 +26,7 @@
 //   --wav: the engine output; --vtrace: its writes { sample clocks done, offset, value } (u32 x 3; the last record
 //   { sample clocks, 0xffffffff, 0 }) and --vmem: the SDRAM at mark N (default: the end; before a quit frees
 //   the module), for the replay (vreplay) and the RTL bench (tb_voice). The map is the board's (src/rtl/ft2_soc.v): the
-//   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
+//   input registers read as "nothing" (0x10 STAT 0, 0x14 UART_IN / 0x38 MIDI_IN none, 0x18..0x24 keys / mouse 0), 0x2c FRAME
 //   counts the frame waits; the palette / cursor / VBASE / CURSOR writes are ignored.
 //   0x60 / 0x64 / 0x68 the SPI master (spi_master.v): DATA (a byte; R: bit 8 busy = 0, the answer), CS, DIV; the
 //   SD2 card = --sd img (sdcard.h); each byte costs 16 * (DIV + 1) busy cycles. 0x30 PAGE_W / 0x34 PAGE_V: the SRAM
@@ -220,7 +220,7 @@ int main(int argc, char **argv) {
             case 0x0c: return (uint32_t)(uint64_t)busy();
             case 0x40: { uint64_t us = (uint64_t)(now_cycles() / mhz); us_hi_latch = (uint32_t)(us >> 32); return (uint32_t)us; }
             case 0x44: return us_hi_latch;
-            case 0x14: return 0xffffffffu;
+            case 0x14: case 0x38: return 0xffffffffu;   // UART_IN, MIDI_IN: none
             case 0x2c: return (uint32_t)frames_waited;
             case 0x60: { double t = now_cycles(); if (t < spi_done) spi_cyc += spi_done - t; return spi_rd; }
             case 0x64: return spi_cs;

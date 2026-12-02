@@ -16,7 +16,7 @@
      04 W  MARK: a measurement mark (the ISS prints its counters; here nothing)
      08 W  EXIT: the code (kept as dbg_exit, bit 8 set)
      0c R  CYCLES: clocks since reset (low 32)
-     10 R  STAT: bit 0 the console output is full, bit 1 console input waiting
+     10 R  STAT: bit 0 the console output is full, bit 1 console input waiting, bit 2 MIDI waiting
      14 R  UART_IN: the next byte from the console, 0xffffffff = none now (pops it)
      18 R  KBD0: kg_mcu2 KBD[31:0] = { key 3, key 2, key 1, modifiers } (the USB boot report)
      1c R  KBD1: { KBDN (reports seen) [7:0], key 6, key 5, key 4 }
@@ -34,6 +34,8 @@
      58 W  CURSOR: bit 31 shown, 26..16 y, 10..0 x (signed: the top left of the 32 x 32 cursor in the picture)
      30 W  PAGE_W: bit 31 the SRAM page of the CPU accesses to the window words >= bits 21..2 (ft2_sram)
      34 W  PAGE_V: bit 31 the SRAM page the video shows for the rows >= bits 8..0 (ft2_video)
+     38 R  MIDI_IN: the next byte of the USB MIDI keyboard, 0xffffffff = none now (pops it; kg_mcu2 PORT 2, held
+           by its ready while the 64 bytes here are full)
            (Ф2: the pattern editor drawn into the hidden page, then shown: src/fw/kg_pat.c)
      60 W  SPI_DATA: a byte to send (starts it; ignored while busy)  R: bit 8 busy, 7..0 the byte received
      64 W  SPI_CS: the chip selects, active low (bit 0 = the SD2 card)  R: them
@@ -82,6 +84,10 @@ module ft2_soc #(
 	input wire [7:0] con_in_data,
 	input wire con_in_wr,
 	output wire con_in_ready,
+	// the USB MIDI keyboard: the bytes of kg_mcu2 PORT 2 (Ф4)
+	input wire [7:0] midi_in_data,
+	input wire midi_in_wr,
+	output wire midi_in_ready,
 	output reg [7:0] con_out_data = 8'd0,
 	output reg con_out_wr = 1'b0,
 	input wire con_out_full,
@@ -280,6 +286,11 @@ reg [7:0] cin_w = 8'd0, cin_r = 8'd0;
 wire cin_empty = cin_w == cin_r;
 wire cin_full = (cin_w + 8'd1) == cin_r;
 assign con_in_ready = ~cin_full;
+reg [7:0] min_mem [0:63];
+reg [5:0] min_w = 6'd0, min_r = 6'd0;
+wire min_empty = min_w == min_r;
+wire min_full = (min_w + 6'd1) == min_r;
+assign midi_in_ready = ~min_full;
 
 // ------------------------------------------------------------------ MMIO
 
@@ -382,6 +393,10 @@ always @(posedge clk) begin
 		if ((idle_on || fw_on) && v_irq) begin idle_on <= 1'b0; fw_on <= 1'b0; io_ack <= 1'b1; end
 	end
 
+	if (midi_in_wr && !min_full) begin
+		min_mem[min_w] <= midi_in_data;
+		min_w <= min_w + 6'd1;
+	end
 	if (con_in_wr && !cin_full) begin
 		cin_mem[cin_w] <= con_in_data;
 		cin_w <= cin_w + 8'd1;
@@ -423,7 +438,9 @@ always @(posedge clk) begin
 			io_dat <= v_win ? v_q : 32'd0;
 			if (io_regs) case (io_off[7:0])
 				8'h0c: io_dat <= cycles;
-				8'h10: io_dat <= { 30'd0, ~cin_empty, con_out_full };
+				8'h10: io_dat <= { 29'd0, ~min_empty, ~cin_empty, con_out_full };
+				8'h38: if (min_empty) io_dat <= 32'hffffffff;
+				       else begin io_dat <= { 24'd0, min_mem[min_r] }; min_r <= min_r + 6'd1; end
 				8'h14: if (cin_empty) io_dat <= 32'hffffffff;
 				       else begin io_dat <= { 24'd0, cin_mem[cin_r] }; cin_r <= cin_r + 8'd1; end
 				8'h18: io_dat <= kbd[31:0];
