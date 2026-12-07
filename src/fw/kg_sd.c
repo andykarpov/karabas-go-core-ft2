@@ -48,6 +48,8 @@ static uint32_t nsec = 0;
 static int crc_on = 0;           // the card checks CRCs (CMD59 accepted)
 static int wp = 0;               // writes stopped after a failure (until sd_init)
 static uint32_t n_retry = 0;     // retries since the init (sd_stats)
+static int sck_div = 1;              // the SPI divider of the transfers: 37.5 / (div + 1) MHz (read_slower)
+#define DIV_MAX 3                // 9.4 MHz
 // the time (us) in sd_read / its data token waits / sd_write / its busy waits: the diagnostics of kg_busy.c
 static uint32_t t_rd, t_tok, t_wr, t_busy;
 
@@ -130,18 +132,32 @@ int sd_crc(void) { return crc_on; }
 uint32_t sd_retries(void) { return n_retry; }
 void sd_times(uint32_t t[4]) { t[0] = t_rd; t[1] = t_tok; t[2] = t_wr; t[3] = t_busy; }
 
+/* karabas: a report of 2026-12-07 (Lexar SDXC 64 GB, MBR, FAT32: ft2 and the player list nothing, other cores
+   read it): the start made more tolerant. CMD0 up to 10 times, each after more clocks with CS high (a card still
+   sending a block of a previous core ends it); ACMD41 up to 2 s; a card that does not start after CMD59 is started
+   again without it (no CRC check by the card: read only, as before for such cards); reads that keep failing
+   step the clock down (read_slower). */
+static int init_(int use_crc);
 int sd_init(void) {
+  int rc = init_(1);
+  if (rc >= 2) rc = init_(0);     // the card took CMD0: once more without CMD59
+  return rc;
+}
+
+static int init_(int use_crc) {
   hc = 0;
   nsec = 0;
   crc_on = 0;
   wp = 0;
+  sck_div = 1;
   if (!crc16_tab[1]) crc16_init();
   spi_div(93);                    // ~400 kHz
   spi_cs(0xF);
   spi_fill(0xFF, 10);
 
   uint8_t r = 0xFF;
-  for (int i = 0; i < 3 && r != 0x01; i++) {
+  for (int i = 0; i < 10 && r != 0x01; i++) {
+    if (i) spi_fill(0xFF, 64);    // CS high: clocks to finish what the card may still be sending
     SD_CS;
     r = cmd(0, 0);                // GO_IDLE_STATE
     SD_RELEASE();
@@ -158,10 +174,12 @@ int sd_init(void) {
   }
   SD_RELEASE();
 
-  SD_CS;
-  r = cmd(59, 1);                 // CRC_ON_OFF: on
-  SD_RELEASE();
-  crc_on = r <= 0x01;
+  if (use_crc) {
+    SD_CS;
+    r = cmd(59, 1);               // CRC_ON_OFF: on
+    SD_RELEASE();
+    crc_on = r <= 0x01;
+  }
 
   // ACMD41 until the card is out of idle (up to 1 s, the SD spec)
   uint32_t t0 = now_us();
@@ -172,7 +190,7 @@ int sd_init(void) {
     SD_RELEASE();
     if (r == 0x00) break;
     if (r > 0x01) return 2;
-    if (now_us() - t0 > 1000000u) return 3;
+    if (now_us() - t0 > 2000000u) return 3;
   }
 
   SD_CS;
@@ -206,7 +224,7 @@ int sd_init(void) {
   }
   wp = !crc_on || !hc;            // SDSC (byte addresses, <= 2 GB): never modelled, read only
 
-  spi_div(1);                     // 18.75 MHz (Ф2; SD default speed: up to 25 MHz; DIV 0 = 37.5 too fast)
+  spi_div(sck_div);                 // 18.75 MHz (Ф2; SD default speed: up to 25 MHz; DIV 0 = 37.5 too fast)
   spi_cs(0xF);
   spi_fill(0xFF, 2);
   return 0;
@@ -256,6 +274,13 @@ int sd_read(uint32_t lba, uint8_t *buf, uint32_t count) {
   t_rd += now_us() - t0;
   return rc;
 }
+// karabas: a block that fails TRIES times again at a lower clock (down to 9.4 MHz, kept until the next init)
+static int read_slower(void) {
+  if (sck_div >= DIV_MAX) return 0;
+  spi_div(++sck_div);
+  return 1;
+}
+
 static int sd_read_(uint32_t lba, uint8_t *buf, uint32_t count) {
   int tries = 0;
   while (count) {
@@ -264,7 +289,10 @@ static int sd_read_(uint32_t lba, uint8_t *buf, uint32_t count) {
     lba += done; buf += done * 512; count -= done;
     if (!rc) continue;
     if (done) tries = 0;                 // progress: the retries count for the block that failed
-    if (++tries > TRIES) return rc;
+    if (++tries > TRIES) {
+      if (!read_slower()) return rc;
+      tries = 0;
+    }
     n_retry++;
   }
   return 0;
