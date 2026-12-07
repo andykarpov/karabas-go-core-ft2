@@ -3,6 +3,7 @@
    mount is retried by the next opendir (Disk Op: a card put in later). Errors as -errno. */
 #include <errno.h>
 #include <string.h>
+#include <stdio.h>
 #include <stdint.h>
 #include "ff.h"
 #include "kg_fs.h"
@@ -10,6 +11,7 @@
 
 static FATFS fatfs;
 static int mounted;                       /* 1 mounted, -1 failed, 0 not tried */
+static FRESULT mount_r;                   /* the result of the last mount (kg_fs_why) */
 static FIL fil[KG_FS_NF];
 static uint8_t fil_used[KG_FS_NF];
 static DIR dir;                           /* one directory listing at a time (Disk Op) */
@@ -48,16 +50,31 @@ static void wp_check(void)
         dir_dotdot = 0;
         static char cwd[FF_MAX_LFN * 3 + 2];
         if (f_getcwd(cwd, sizeof cwd) != FR_OK) cwd[0] = 0;
-        mounted = f_mount(&fatfs, "", 1) == FR_OK ? 1 : -1;   /* the current directory: the root again */
+        mounted = (mount_r = f_mount(&fatfs, "", 1)) == FR_OK ? 1 : -1;   /* the current directory: the root again */
         if (mounted > 0 && cwd[0]) f_chdir(cwd);
     }
 }
 
 int kg_fs_on(void)
 {
-    if (!mounted) mounted = f_mount(&fatfs, "", 1) == FR_OK ? 1 : -1;
+    if (!mounted) mounted = (mount_r = f_mount(&fatfs, "", 1)) == FR_OK ? 1 : -1;
     wp_check();
     return mounted > 0;
+}
+
+/* why the card is not mounted, for Disk Op (an empty listing alone told the user nothing: a report of 2026-12-07);
+   0 = mounted (the sims list their file table instead: no message there) */
+const char *kg_fs_why(void)
+{
+    static char m[48];
+    if (mounted > 0) return 0;
+    if (mount_r == FR_NOT_READY)
+        return kg_sd2_rc == 1 ? "SD2: no card, or it does not answer."
+             : (snprintf(m, sizeof m, "SD2: the card failed to start (step %d).", kg_sd2_rc), m);
+    if (mount_r == FR_NO_FILESYSTEM) return "SD2: no FAT32 / exFAT volume on the card.";
+    if (mount_r == FR_DISK_ERR) return "SD2: card read error.";
+    snprintf(m, sizeof m, "SD2: the card is not mounted (FatFs %d).", (int)mount_r);
+    return m;
 }
 
 int kg_fs_open(const char *path, int rd, int wr, int creat, int trunc, int excl, int append)

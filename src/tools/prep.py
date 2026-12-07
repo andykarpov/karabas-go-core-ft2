@@ -103,6 +103,13 @@ EDITS = {
         ("#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+1)",
          "#define SMP_DAT_OFFSET ((MAX_LEFT_TAPS*2)+2) // karabas: even (was +1: odd 16-bit samples trap on rv32)"),
     ],
+    # Disk Op: an empty listing because the SD2 card is not mounted says why (kg_fs_why); before, the user saw
+    # no folders and no files and no reason (a report of 2026-12-07)
+    "ft2_diskop.c": [
+        ("\t\t// access denied or out of memory - create parent directory link\n",
+         "\t\t// access denied or out of memory - create parent directory link\n"
+         "\t\tif (kg_fs_why() != NULL) okBoxThreadSafe(0, \"System message\", kg_fs_why(), NULL); // karabas: kg_fs.c\n"),
+    ],
     "ft2_audio.h": [
         ("#define SYNC_QUEUE_LEN 4095", "#define SYNC_QUEUE_LEN 255 // karabas: was 4095"),
     ],

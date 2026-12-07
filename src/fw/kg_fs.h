@@ -3,6 +3,7 @@
 #include <stdint.h>
 #define KG_FS_NF 8                            /* files open at once */
 int kg_fs_on(void);                            /* mounted (tries once) */
+const char *kg_fs_why(void);                   /* why not mounted (a message), 0 if mounted */
 int kg_fs_open(const char *path, int rd, int wr, int creat, int trunc, int excl, int append);  /* a handle */
 int kg_fs_close(int h);
 int kg_fs_read(int h, void *buf, int len);
