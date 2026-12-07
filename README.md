@@ -25,7 +25,7 @@ The FastTracker II manual applies; ft2-clone's help (the Help button) is inside.
 
 ## Files
 
-- Disk Op works on the SD2 card: folders, loading and saving modules, instruments, samples, patterns and tracks, Make dir, Rename and Delete (files). Saves are checked by reading them back.
+- Disk Op works on the SD2 card: folders, loading and saving modules, instruments, samples, patterns and tracks, Make dir, Rename and Delete (files). Saves are checked by reading them back. Cards partitioned MBR or GPT; if the card cannot be used, Disk Op says why.
 - Long loads and saves show a progress window.
 - **Save config** writes `FT2.CFG` (and `audiodev.ini`) to the root of the SD2 card, and ft2-clone reads it from there at start. A `FT2.CFG` from a PC works too.
 

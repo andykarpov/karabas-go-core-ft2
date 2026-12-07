@@ -7,6 +7,7 @@
 #include "kg_sd.h"
 
 static int sd2_ok;
+int kg_sd2_rc;                            /* the result of the last sd_init (kg_fs_why) */
 
 static DSTATUS status(void) { return !sd2_ok ? STA_NOINIT : sd_wp() ? STA_PROTECT : 0; }
 
@@ -19,7 +20,7 @@ DSTATUS disk_status(BYTE pdrv)
 DSTATUS disk_initialize(BYTE pdrv)
 {
     if (pdrv) return STA_NOINIT;
-    if (!sd2_ok) sd2_ok = sd_init() == 0;
+    if (!sd2_ok) sd2_ok = (kg_sd2_rc = sd_init()) == 0;
     return status();
 }
 

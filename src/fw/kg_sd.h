@@ -15,6 +15,7 @@ void spi_fill(uint8_t b, int n);
 int spi_busy(void);
 
 int sd_init(void);                                     /* 0 ready */
+extern int kg_sd2_rc;                                  /* kg_diskio.c: the last sd_init result */
 int sd_read(uint32_t lba, uint8_t *buf, uint32_t count);  /* 0 done */
 int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count);
 int sd_is_hc(void);
