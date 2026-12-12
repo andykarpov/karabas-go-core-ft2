@@ -52,6 +52,7 @@ static int sck_div = 1;              // the SPI divider of the transfers: 37.5 /
 #define DIV_MAX 3                // 9.4 MHz
 // the time (us) in sd_read / its data token waits / sd_write / its busy waits: the diagnostics of kg_busy.c
 static uint32_t t_rd, t_tok, t_wr, t_busy;
+static int rd_rc, rd_byte, plain;  // the last read failure: rc, its R1 / token byte (kg_fs_why); started without CMD59
 
 static uint8_t crc7(const uint8_t *d, int n) {
   uint8_t crc = 0;
@@ -94,6 +95,7 @@ static uint8_t cmd(uint8_t c, uint32_t arg) {
   b[0] = 0x40 | c;
   b[1] = arg >> 24; b[2] = arg >> 16; b[3] = arg >> 8; b[4] = arg;
   b[5] = crc7(b, 5);
+  spi_xfer(0xFF);                 // karabas: N_CR, 8 clocks with CS low before the command (as the player; a report of 2026-12-12)
   spi_send(b, 6);
   return r1();
 }
@@ -104,7 +106,7 @@ static int block_read(uint8_t *buf) {
   for (;;) {
     uint8_t v = spi_xfer(0xFF);
     if (v == 0xFE) break;
-    if (v != 0xFF) { t_tok += now_us() - t0; return 2; }
+    if (v != 0xFF) { t_tok += now_us() - t0; rd_byte = v; return 2; }
     if (now_us() - t0 > 100000u) { t_tok += now_us() - t0; return 3; }
   }
   t_tok += now_us() - t0;
@@ -143,8 +145,15 @@ int sd_init(void) {
   if (rc >= 2) rc = init_(0);     // the card took CMD0: once more without CMD59
   return rc;
 }
+/* karabas: a report of 2026-12-12 (a no-name card, FAT32, on Go: "card read error" in ft2, the player reads it):
+   the start passes, the reads fail. kg_diskio.c starts such a card again as the player does (no CMD59, no wrong
+   CRC probe: read only) and reads once more. */
+int sd_init_plain(void) { return init_(0); }
+int sd_plain(void) { return plain; }
+void sd_rd_err(int e[3]) { e[0] = rd_rc; e[1] = rd_byte; e[2] = sck_div; }
 
 static int init_(int use_crc) {
+  plain = !use_crc;
   hc = 0;
   nsec = 0;
   crc_on = 0;
@@ -249,13 +258,14 @@ static int read_run(uint32_t lba, uint8_t *buf, uint32_t count, uint32_t *done) 
   SD_CS;
   if (count == 1) {
     uint8_t r = cmd(17, baddr(lba));
+    if (r) rd_byte = r;
     int rc = r ? 10 : block_read(buf);
     SD_RELEASE();
     if (!rc) *done = 1;
     return rc;
   }
   uint8_t r = cmd(18, baddr(lba));   // READ_MULTIPLE_BLOCK
-  if (r) { SD_RELEASE(); return 11; }
+  if (r) { SD_RELEASE(); rd_byte = r; return 11; }
   int rc = 0;
   for (uint32_t i = 0; i < count; i++) {
     rc = block_read(buf + i * 512);
@@ -290,7 +300,7 @@ static int sd_read_(uint32_t lba, uint8_t *buf, uint32_t count) {
     if (!rc) continue;
     if (done) tries = 0;                 // progress: the retries count for the block that failed
     if (++tries > TRIES) {
-      if (!read_slower()) return rc;
+      if (!read_slower()) { rd_rc = rc; return rc; }
       tries = 0;
     }
     n_retry++;

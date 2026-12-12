@@ -13,6 +13,8 @@
 // written is refused as damaged on the wire: the host must read / write again. --sd-werr N: the writes only
 // (1: the card takes no write: the save must fail with a message and leave the volume as it was).
 // --sd-nocrc: a card that takes CMD59 and checks nothing (the driver must stay read only).
+// --sd-crcnoread: a card that starts with CMD59 on but then refuses every read (R1 illegal) until started
+// again without it (a report of 2026-12-12: the start passes, the reads fail, the player reads the card).
 // --sd-die N: the first N blocks written are taken, then none (power cut / reset in the middle of a save).
 // A response comes one byte after the command (NCR 1), a data token one byte after R1.
 // Byte level: next_out() is the byte the card drives at the start of a byte, take(in) the byte the host sent.
@@ -39,6 +41,7 @@ struct SdCard {
     uint64_t reads = 0, writes = 0, cmds = 0, errors = 0, crc_errs = 0, injected = 0;
     int err_every = 0, werr_every = 0; uint64_t rd_n = 0, wr_n = 0;
     bool no_crc = false;                     // --sd-nocrc: CMD59 answered, but no CRC checked (some cards)
+    bool crc_noread = false;                 // --sd-crcnoread
     long long die_after = -1;                // --sd-die N: after N blocks written the card takes no more (a cut)
     uint32_t rnd = 12345;
 
@@ -122,8 +125,8 @@ struct SdCard {
         case 58: r1(idle); out.push_back(0xC0); out.push_back(0xFF); out.push_back(0x80); out.push_back(0x00); break;
         case 16: r1(idle); break;
         case 13: r1(idle); out.push_back(0x00); break;
-        case 17: r1(0x00); block(arg); break;
-        case 18: r1(0x00); multi = true; mlba = arg; block(mlba++); break;
+        case 17: if (crc_noread && crc_on) { r1(0x04); break; } r1(0x00); block(arg); break;
+        case 18: if (crc_noread && crc_on) { r1(0x04); break; } r1(0x00); multi = true; mlba = arg; block(mlba++); break;
         case 12:
             multi = false; wabort = false;
             out.push_back(0x3C);                            // the stuff byte: data, not a response

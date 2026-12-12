@@ -15,6 +15,9 @@ void spi_fill(uint8_t b, int n);
 int spi_busy(void);
 
 int sd_init(void);                                     /* 0 ready */
+int sd_init_plain(void);                               /* the start without CMD59 (read only), as the player */
+int sd_plain(void);                                    /* started without CMD59 */
+void sd_rd_err(int e[3]);                              /* the last read failure: rc, R1 / token byte, SPI divider */
 extern int kg_sd2_rc;                                  /* kg_diskio.c: the last sd_init result */
 int sd_read(uint32_t lba, uint8_t *buf, uint32_t count);  /* 0 done */
 int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count);

@@ -66,13 +66,18 @@ int kg_fs_on(void)
    0 = mounted (the sims list their file table instead: no message there) */
 const char *kg_fs_why(void)
 {
-    static char m[48];
+    static char m[80];
     if (mounted > 0) return 0;
     if (mount_r == FR_NOT_READY)
         return kg_sd2_rc == 1 ? "SD2: no card, or it does not answer."
              : (snprintf(m, sizeof m, "SD2: the card failed to start (step %d).", kg_sd2_rc), m);
     if (mount_r == FR_NO_FILESYSTEM) return "SD2: no FAT32 / exFAT volume on the card.";
-    if (mount_r == FR_DISK_ERR) return "SD2: card read error.";
+    if (mount_r == FR_DISK_ERR) {   /* the code of the read (kg_sd.c): 10 / 11 R1, 2 token, 3 no token, 4 CRC */
+        int e[3];
+        sd_rd_err(e);
+        snprintf(m, sizeof m, "SD2: card read error (rd %d %02X, div %d, crc %d).", e[0], e[1] & 0xFF, e[2], sd_crc());
+        return m;
+    }
     snprintf(m, sizeof m, "SD2: the card is not mounted (FatFs %d).", (int)mount_r);
     return m;
 }
