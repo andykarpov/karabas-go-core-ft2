@@ -28,6 +28,10 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 {
     if (pdrv) return RES_PARERR;
     if (!sd2_ok) return RES_NOTRDY;
+    if (sd_read((uint32_t)sector, buff, count) == 0) return RES_OK;
+    /* karabas: a card that starts but cannot be read (a report of 2026-12-12; the player reads it): once more
+       started as the player does, without CMD59 (read only) */
+    if (sd_plain() || sd_init_plain()) return RES_ERROR;
     return sd_read((uint32_t)sector, buff, count) == 0 ? RES_OK : RES_ERROR;
 }
 
